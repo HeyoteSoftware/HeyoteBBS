@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/TimerHandle.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "BbsSubsystem.generated.h"
 
@@ -31,6 +32,9 @@ struct FBbsGroup
 /** Returns the group that a player is in now. */
 DECLARE_DELEGATE_RetVal_OneParam(FBbsGroup, FBbsGetGroup, const APlayerController*);
 
+/** Returns false if there is no longer a group with this Id. */
+DECLARE_DELEGATE_RetVal_OneParam(bool, FBbsGroupExists, const FString&);
+
 /** The board. It only does anything on the server. */
 UCLASS()
 class HEYOTEBBS_API UBbsSubsystem : public UGameInstanceSubsystem
@@ -52,6 +56,25 @@ public:
 	 */
 	FBbsGetGroup GetGroup;
 
+	/**
+	 * Set this on the server if groups can merge or break up. Whoever last led a group that is gone can then bring its
+	 * board to their new group. Only return false if it is certain. Without it, a sysop can still do it for them.
+	 */
+	FBbsGroupExists GroupExists;
+
+	/** Copies the database to the Backups folder beside it. Also the server console command Bbs.Backup. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "HeyoteBBS")
+	bool Backup();
+
+	/** When the last backup was made, or "never". */
+	FString GetLastBackup() const;
+
+	/**
+	 * Goes back to a backup, by its file name. Everyone is logged off, and what is there now is backed up first. Also
+	 * the server console command Bbs.Restore, which lists them if it is given no name.
+	 */
+	bool RestoreBackup(const FString& Name, FString& OutError);
+
 	/** The player's group with a cleaned name, or none if groups can't have boards. */
 	FBbsGroup FindGroup(const APlayerController* Player) const;
 
@@ -66,6 +89,16 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "HeyoteBBS")
 	bool ForgetPlayer(int64 PlayerNumber);
 
+	/**
+	 * Makes a player a moderator (1) or a sysop (2) of the board, or neither (0). Also the server console command
+	 * Bbs.SetLevel. It doesn't lower what the settings give them.
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "HeyoteBBS")
+	bool SetLevel(int64 PlayerNumber, int32 Level);
+
+	/** What to tell a player who is banned. Empty if they aren't. */
+	FString GetBanNotice(int64 PlayerNumber);
+
 	/** The database, opening it the first time. Null if that fails, or on a client. */
 	FBbsStore* GetStore();
 
@@ -73,7 +106,6 @@ public:
 	{
 		int64 PlayerNumber = 0;
 		FString Name;
-		bool bModerator = false;
 	};
 	/** Works out who a player is. On failure, OutError is what to tell them. */
 	bool Login(const APlayerController* Player, const FString& Proof, FLogin& Out, FString& OutError);
@@ -86,6 +118,11 @@ public:
 	TArray<TWeakObjectPtr<UBbsPlayerComponent>> Players;
 
 private:
+	FString GetDatabasePath() const;
+	/** Daily backups, and deleting what was closed long ago. */
+	void DoDailyWork();
+
+	FTimerHandle DailyTimer;
 	TSharedPtr<FBbsStore> Store;
 	bool bOpenFailed = false;
 	TMap<int64, double> LastWritten;

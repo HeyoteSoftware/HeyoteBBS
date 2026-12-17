@@ -81,6 +81,8 @@ public:
 
 	/** Types a key, as if the player had. See bbs::key for the ones that aren't characters. */
 	void TypeKey(uint16 Key);
+	/** Puts text in the message being written, as if the player had pasted it. */
+	void PasteText(const FString& Text);
 	/** What is on the open device's screen. */
 	FString GetScreenText() const;
 
@@ -98,14 +100,19 @@ private:
 	UFUNCTION(Server, Reliable)
 	void ServerKeys(const TArray<uint16>& Keys);
 	UFUNCTION(Server, Reliable)
+	void ServerPaste(const FString& Text);
+	UFUNCTION(Server, Reliable)
 	void ServerClose();
 	UFUNCTION(Server, Reliable)
 	void ServerDropTablet();
 
 	UFUNCTION(Client, Reliable)
-	void ClientOpened(uint8 Columns, uint8 Rows);
+	void ClientOpened(uint8 Columns, uint8 Rows, int32 InBaudRate);
 	UFUNCTION(Client, Reliable)
 	void ClientScreen(const TArray<FBbsScreenRow>& Changed, int16 CursorX, int16 CursorY);
+	/** What the player asked to copy. Ignored if they didn't. */
+	UFUNCTION(Client, Reliable)
+	void ClientCopied(const FString& Text);
 	UFUNCTION(Client, Reliable)
 	void ClientClosed();
 	UFUNCTION(Client, Reliable)
@@ -117,6 +124,7 @@ private:
 	void CloseSession();
 	void SendScreen();
 	void TellOthers(int64 ToNumber) const;
+	void TellIfBanned();
 	void ShowScreen();
 	void HideScreen();
 
@@ -133,9 +141,14 @@ private:
 	double LastKeyAt = 0.0;
 	/** How many more keys the player may send now. It refills as time passes. */
 	float KeyAllowance = 0.f;
+	double LastPasteAt = 0.0;
 
 	// On the player's game.
 	TSharedPtr<FBbsScreenModel> Model;
 	TSharedPtr<SWidget> Overlay;
+	int32 BaudRate = 0;
 	TArray<uint16> PendingKeys;
+	/** The player pressed the key to copy, so the server may set their clipboard, once. */
+	bool bCopying = false;
+	bool bHadCursor = false;
 };

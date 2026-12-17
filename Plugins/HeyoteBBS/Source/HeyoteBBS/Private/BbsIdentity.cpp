@@ -5,6 +5,8 @@
 #include "HeyoteBBSLog.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
@@ -14,6 +16,126 @@ UBbsSettings::UBbsSettings()
 {
 	PrivacyWarning = TEXT("PRIVACY WARNING: use this for testing only. Nothing proves who a player is. Anyone who joins with "
 						  "another player's name can read that player's private mail, and write as them.");
+}
+
+void UBbsSettings::PostInitProperties()
+{
+	Super::PostInitProperties();
+	ClampLimits();
+}
+
+void UBbsSettings::PostReloadConfig(FProperty* PropertyThatWasLoaded)
+{
+	Super::PostReloadConfig(PropertyThatWasLoaded);
+	ClampLimits();
+}
+
+void UBbsSettings::ClampLimits()
+{
+	// The same as in the meta of each, which a packaged game doesn't have.
+	const auto AtLeast = [](int32& Value, int32 Least, int32 Most = MAX_int32) { Value = FMath::Clamp(Value, Least, Most); };
+	AtLeast(MaxBoardsPerGroup, 1, 50);
+	AtLeast(MaxMessagesPerGroup, 0);
+	AtLeast(MaxVisitorShare, 0, 100);
+	AtLeast(MaxGroupPostsPerHour, 0);
+	AtLeast(MaxSubjectLength, 10, 120);
+	AtLeast(MaxMessageLength, 100, 20000);
+	AtLeast(MaxIdleTextLength, 100, 20000);
+	AtLeast(MaxReportsPerHour, 0);
+	AtLeast(MaxMessagesPerBoard, 1);
+	AtLeast(MaxMessagesOnServer, 0);
+	AtLeast(MaxMailPerPlayer, 1);
+	SecondsBetweenMessages = FMath::Max(0.f, SecondsBetweenMessages);
+}
+
+FString UBbsSettings::GetLimitsFile()
+{
+#if WITH_EDITOR
+	return GetDefault<UBbsSettings>()->GetDefaultConfigFilename();
+#else
+	return FConfigCacheIni::GetDestIniFilename(TEXT("Game"), nullptr, *FPaths::GeneratedConfigDir());
+#endif
+}
+
+int32 UBbsSettings::WriteMissingLimits(const FString& ConfigFile) const
+{
+	static const struct { const TCHAR* Name; const TCHAR* About; } Limits[] = {
+		{TEXT("MaxMessagesPerBoard"), TEXT("Messages on each board. The oldest are dropped after this.")},
+		{TEXT("MaxMessagesOnServer"), TEXT("Messages on all boards together. 0 is no limit.")},
+		{TEXT("MaxMailPerPlayer"), TEXT("Private mail that each player can keep.")},
+		{TEXT("MaxSubjectLength"), TEXT("Characters in a subject, 10 to 120.")},
+		{TEXT("MaxMessageLength"), TEXT("Characters in a message, 100 to 20000.")},
+		{TEXT("MaxIdleTextLength"), TEXT("Characters on the screen that terminals show while nobody uses them.")},
+		{TEXT("SecondsBetweenMessages"), TEXT("How long a player must wait between messages.")},
+		{TEXT("MaxReportsPerHour"), TEXT("What each account can report to the moderators in an hour. 0 is no limit.")},
+		{TEXT("MaxBoardsPerGroup"), TEXT("Boards that each group, such as a tribe, can host, 1 to 50.")},
+		{TEXT("MaxMessagesPerGroup"), TEXT("Messages on all of a group's boards together. 0 is no limit.")},
+		{TEXT("MaxVisitorShare"), TEXT("How much of a group's full boards visitors can take up, in percent.")},
+		{TEXT("MaxGroupPostsPerHour"), TEXT("A group's posts in an hour to boards that it doesn't host. 0 is no limit.")},
+	};
+	FString Text;
+	if (FPaths::FileExists(ConfigFile) && !FFileHelper::LoadFileToString(Text, *ConfigFile))
+	{
+		return -1;
+	}
+	TArray<FString> Lines;
+	Text.ParseIntoArrayLines(Lines, false);
+	// Only text is added, so that everything else in the file stays as somebody wrote it.
+	const FString Section = TEXT("[") + GetClass()->GetPathName() + TEXT("]");
+	TSet<FString> Found;
+	int32 At = INDEX_NONE;
+	bool bInside = false;
+	for (int32 i = 0; i < Lines.Num(); ++i)
+	{
+		const FString Line = Lines[i].TrimStartAndEnd();
+		if (Line.StartsWith(TEXT("[")))
+		{
+			bInside = Line.Equals(Section, ESearchCase::IgnoreCase);
+		}
+		if (bInside && !Line.IsEmpty())
+		{
+			At = i + 1;
+			FString Name;
+			if (!Line.StartsWith(TEXT(";")) && Line.Split(TEXT("="), &Name, nullptr))
+			{
+				Found.Add(Name.TrimEnd().ToLower());
+			}
+		}
+	}
+	TArray<FString> Missing;
+	for (const auto& Limit : Limits)
+	{
+		const FProperty* Property = FindFProperty<FProperty>(GetClass(), Limit.Name);
+		if (ensure(Property) && !Found.Contains(FString(Limit.Name).ToLower()))
+		{
+			FString Value;
+			Property->ExportTextItem_InContainer(Value, this, nullptr, nullptr, PPF_None);
+			Missing.Add(FString::Printf(TEXT("; %s"), Limit.About));
+			Missing.Add(FString::Printf(TEXT("%s=%s"), Limit.Name, *Value));
+		}
+	}
+	const int32 Added = Missing.Num() / 2;
+	if (Added == 0)
+	{
+		return 0;
+	}
+	if (At == INDEX_NONE)
+	{
+		if (Lines.Num() > 0 && !Lines.Last().IsEmpty())
+		{
+			Lines.Add(FString());
+		}
+		Lines.Add(Section);
+		At = Lines.Num();
+	}
+	Lines.Insert(Missing, At);
+	const FString Break = Text.Contains(TEXT("\r\n")) || Text.IsEmpty() ? FString(LINE_TERMINATOR) : FString(TEXT("\n"));
+	FString Out = FString::Join(Lines, *Break);
+	if (!Out.EndsWith(Break))
+	{
+		Out += Break;
+	}
+	return FFileHelper::SaveStringToFile(Out, *ConfigFile, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) ? Added : -1;
 }
 
 FString BbsIdentity::CleanName(const FString& Name)

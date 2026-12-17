@@ -1,0 +1,49 @@
+// Copyright 2026 Heyote Software. Licensed under the Apache License, Version 2.0.
+
+// Colors in messages, and text that is pasted in. Plain C++, like BbsCore.h.
+//
+// A message's colors are WWIV's pipe codes: |00 to |15 set the color, |16 to |23 what is behind it. ANSI
+// graphics become those when they are pasted, so no escape sequence is ever stored or sent to a player.
+
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "BbsCore.h"
+
+namespace bbs
+{
+
+// A character a player may type: not a control character, a special key, half of a surrogate pair, or one of
+// the marks that make text run backwards and could disguise a name.
+bool IsText(char32_t C);
+
+struct Styled
+{
+	std::u32string Text;
+	// One for each character.
+	std::vector<uint8_t> Attrs;
+	// What the next character would have.
+	uint8_t Last = 7;
+};
+
+// Reads the codes. They are left out of the result, or kept and dimmed for editing.
+Styled ReadCodes(const std::u32string& Raw, bool KeepCodes);
+
+// Whether this has ANSI escape sequences.
+bool IsAnsi(const std::u32string& Text);
+
+// Makes text from outside safe to put in a message. ANSI graphics are drawn 80 columns wide, then written down
+// as plain lines with color codes.
+std::u32string ImportText(const std::u32string& Text);
+
+// The screen of a terminal that nobody uses, with Text in the middle and Name and State at the bottom. It is 40
+// columns by 14 rows, or 80 by 25 if the text needs that.
+Screen DrawIdle(const std::string& Text, const std::string& Name, bool InUse);
+
+// A character of a picture, in the box and block part of Unicode.
+bool IsArt(char32_t C);
+
+} // namespace bbs

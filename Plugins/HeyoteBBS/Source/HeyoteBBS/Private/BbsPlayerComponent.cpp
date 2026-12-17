@@ -26,6 +26,9 @@
 
 static constexpr float KeysPerSecond = 60.f;
 static constexpr float MaxKeyAllowance = 400.f;
+/** More than the longest message, with room for the escape sequences of a picture. */
+static constexpr int32 MaxPaste = 24000;
+static constexpr double SecondsBetweenPastes = 0.5;
 
 /** A bbs::Session, and what was last sent of its screen. */
 class FBbsSession
@@ -124,7 +127,7 @@ ABbsDevice* UBbsPlayerComponent::FindDevice() const
 	double BestDot = 0.7;
 	for (TActorIterator<ABbsDevice> It(GetWorld()); It; ++It)
 	{
-		const double Dot = FVector::DotProduct((It->GetActorLocation() - Eye).GetSafeNormal(), Look.Vector());
+		const double Dot = FVector::DotProduct((It->GetScreenLocation() - Eye).GetSafeNormal(), Look.Vector());
 		if (Dot > BestDot && !It->GetPrompt(Player).IsEmpty())
 		{
 			Best = *It;
@@ -180,7 +183,23 @@ void UBbsPlayerComponent::TypeKey(uint16 Key)
 	if (IsDeviceOpen())
 	{
 		PendingKeys.Add(Key);
+		bCopying = bCopying || Key == bbs::key::Copy || Key == bbs::key::Cut;
 	}
+}
+
+void UBbsPlayerComponent::PasteText(const FString& Text)
+{
+	if (!IsDeviceOpen() || Text.IsEmpty())
+	{
+		return;
+	}
+	// What was typed first has to arrive first.
+	if (PendingKeys.Num() > 0)
+	{
+		ServerKeys(PendingKeys);
+		PendingKeys.Reset();
+	}
+	ServerPaste(Text.Left(MaxPaste));
 }
 
 FString UBbsPlayerComponent::GetScreenText() const
@@ -188,12 +207,14 @@ FString UBbsPlayerComponent::GetScreenText() const
 	return Model ? Model->ToString() : FString();
 }
 
-void UBbsPlayerComponent::ClientOpened_Implementation(uint8 Columns, uint8 Rows)
+void UBbsPlayerComponent::ClientOpened_Implementation(uint8 Columns, uint8 Rows, int32 InBaudRate)
 {
 	HideScreen();
+	BaudRate = InBaudRate;
 	Model = MakeShared<FBbsScreenModel>();
 	Model->Reset(Columns, Rows);
 	PendingKeys.Reset();
+	bCopying = false;
 	ShowScreen();
 	OnDeviceOpen.Broadcast(true);
 }
@@ -244,7 +265,8 @@ void UBbsPlayerComponent::ShowScreen()
 		return;
 	}
 	const FSlateBrush* White = FCoreStyle::Get().GetBrush("GenericWhiteBox");
-	const TSharedRef<SBbsScreen> Screen = SNew(SBbsScreen).Model(Model).FontSize(14.f).OnKey(FOnBbsKey::CreateUObject(this, &UBbsPlayerComponent::TypeKey));
+	const TSharedRef<SBbsScreen> Screen = SNew(SBbsScreen).Model(Model).FontSize(14.f).BaudRate(BaudRate)
+		.OnKey(FOnBbsKey::CreateUObject(this, &UBbsPlayerComponent::TypeKey)).OnPaste(FOnBbsPaste::CreateUObject(this, &UBbsPlayerComponent::PasteText));
 	Overlay = SNew(SOverlay)
 		+ SOverlay::Slot()[SNew(SImage).Image(White).ColorAndOpacity(FLinearColor(0.f, 0.f, 0.f, 0.6f))]
 		+ SOverlay::Slot().Padding(40.f)
@@ -262,6 +284,9 @@ void UBbsPlayerComponent::ShowScreen()
 	FInputModeUIOnly Mode;
 	Mode.SetWidgetToFocus(Screen);
 	Player->SetInputMode(Mode);
+	// To drag over text that is to be copied.
+	bHadCursor = Player->bShowMouseCursor;
+	Player->bShowMouseCursor = true;
 }
 
 void UBbsPlayerComponent::HideScreen()
@@ -280,6 +305,7 @@ void UBbsPlayerComponent::HideScreen()
 	if (APlayerController* Player = GetPlayer(); Player && Player->IsLocalController())
 	{
 		Player->SetInputMode(FInputModeGameOnly());
+		Player->bShowMouseCursor = bHadCursor;
 	}
 }
 
@@ -334,8 +360,11 @@ void UBbsPlayerComponent::OpenSession(ABbsDevice* Device, const FString& Proof)
 	Host.UserGroup = bbs::Group{ToUtf8(PlayerGroup.Id), ToUtf8(PlayerGroup.Name), PlayerGroup.bLeader};
 	Host.GroupSystems = Settings.bGroupBoards && Bbs->GetGroup.IsBound();
 	Host.MaxGroupBoards = Settings.MaxBoardsPerGroup;
+	Host.MaxGroupMessages = Settings.MaxMessagesPerGroup;
+	Host.MaxGroupPostsPerHour = Settings.MaxGroupPostsPerHour;
 	Host.MaxSubject = Settings.MaxSubjectLength;
 	Host.MaxBody = Settings.MaxMessageLength;
+	Host.MaxIdle = Settings.MaxIdleTextLength;
 	if (Settings.PlayerId == EBbsPlayerId::CharacterName)
 	{
 		Host.Notice = "TEST MODE: mail is NOT private. Anyone can log on with your name.";
@@ -364,6 +393,26 @@ void UBbsPlayerComponent::OpenSession(ABbsDevice* Device, const FString& Proof)
 			TellOthers(ToId);
 		}
 	};
+	Host.GroupExists = [Bbs](const std::string& Key) { return !Bbs->GroupExists.IsBound() || Bbs->GroupExists.Execute(ToFString(Key)); };
+	Host.Backup = [Bbs] { return Bbs->Backup(); };
+	Host.LastBackup = [Bbs] { return ToUtf8(Bbs->GetLastBackup()); };
+	Host.Reported = [this, Bbs] {
+		for (const TWeakObjectPtr<UBbsPlayerComponent>& Other : Bbs->Players)
+		{
+			if (!Other.IsValid() || Other.Get() == this || Bbs->GetStore()->GetStanding(Other->PlayerNumber).Level < bbs::level::Moderator)
+			{
+				continue;
+			}
+			if (Other->Session)
+			{
+				Other->Session->Session.Notify("A player has reported something.");
+			}
+			else
+			{
+				Other->ClientNotice(TEXT("A player has reported something."));
+			}
+		}
+	};
 
 	bbs::Device Info;
 	Info.Name = ToUtf8(Device->DeviceName);
@@ -372,17 +421,19 @@ void UBbsPlayerComponent::OpenSession(ABbsDevice* Device, const FString& Proof)
 	Info.HasMail = Device->bHasMail;
 	Info.HasNetwork = Device->bHasNetwork;
 	Info.HomeGroup = ToUtf8(Device->GroupId);
+	Info.Baud = Device->BaudRate < 0 ? GetDefault<UBbsSettings>()->BaudRate : Device->BaudRate;
 	for (const FString& Tag : Device->BoardTags)
 	{
 		Info.BoardTags.push_back(ToUtf8(Tag));
 	}
 	// Set first, so that "Who is online" counts this player too.
-	Session = MakeShared<FBbsSession>(*Bbs->GetStore(), MoveTemp(Host), bbs::User{PlayerNumber, ToUtf8(PlayerName), Login.bModerator}, MoveTemp(Info));
+	Session = MakeShared<FBbsSession>(*Bbs->GetStore(), MoveTemp(Host), bbs::User{PlayerNumber, ToUtf8(PlayerName)}, MoveTemp(Info));
 	UsedDevice = Device;
 	Device->SetInUse(true);
 	LastKeyAt = FPlatformTime::Seconds();
 	KeyAllowance = MaxKeyAllowance;
-	ClientOpened(static_cast<uint8>(Session->Sent.Columns()), static_cast<uint8>(Session->Sent.Rows()));
+	ClientOpened(static_cast<uint8>(Session->Sent.Columns()), static_cast<uint8>(Session->Sent.Rows()),
+				 Device->BaudRate < 0 ? GetDefault<UBbsSettings>()->BaudRate : Device->BaudRate);
 	SendScreen();
 }
 
@@ -425,10 +476,49 @@ void UBbsPlayerComponent::ServerKeys_Implementation(const TArray<uint16>& Keys)
 		KeyAllowance -= 1.f;
 		LastKeyAt = FPlatformTime::Seconds();
 		Session->Session.Key(Key);
+		if (const std::string Copied = Session->Session.TakeCopied(); !Copied.empty())
+		{
+			ClientCopied(ToFString(Copied));
+		}
 		if (Session->Session.Closed())
 		{
 			CloseSession();
+			TellIfBanned();
 		}
+	}
+}
+
+void UBbsPlayerComponent::ServerPaste_Implementation(const FString& Text)
+{
+	if (!Session || Text.Len() > MaxPaste)
+	{
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	LastKeyAt = Now;
+	if (Now - LastPasteAt < SecondsBetweenPastes)
+	{
+		Session->Session.Notify("Wait a moment, then paste again.");
+		return;
+	}
+	LastPasteAt = Now;
+	Session->Session.Paste(ToUtf8(Text));
+}
+
+void UBbsPlayerComponent::ClientCopied_Implementation(const FString& Text)
+{
+	if (bCopying)
+	{
+		bCopying = false;
+		FBbsClipboard::Set(Text.Replace(TEXT("\n"), LINE_TERMINATOR));
+	}
+}
+
+void UBbsPlayerComponent::TellIfBanned()
+{
+	if (const FString Notice = GetBbs(*this)->GetBanNotice(PlayerNumber); !Notice.IsEmpty())
+	{
+		ClientNotice(Notice);
 	}
 }
 
@@ -522,6 +612,12 @@ void UBbsPlayerComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 					return;
 				}
 				Session->Session.Refresh();
+				if (Session->Session.Closed())
+				{
+					CloseSession();
+					TellIfBanned();
+					return;
+				}
 			}
 			// At most once a frame, however many keys there were.
 			SendScreen();

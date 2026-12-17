@@ -2,13 +2,14 @@
 
 #include "BbsStore.h"
 
+#include "BbsBackup.h"
 #include "BbsSettings.h"
 #include "HAL/FileManager.h"
 #include "HeyoteBBSLog.h"
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 
-static constexpr int32 SchemaVersion = 2;
+static constexpr int32 SchemaVersion = 8;
 
 static FString ToFString(const std::string& S)
 {
@@ -39,6 +40,10 @@ static int64 Now()
 {
 	return FDateTime::UtcNow().ToUnixTimestamp();
 }
+
+// The account behind a player's identity, which can have a character after it. Not in an identity that is only a
+// character's name, as that can look like anything.
+static const TCHAR* AccountSql = TEXT("CASE WHEN identity NOT LIKE 'char:%' AND instr(identity, '|char:') > 0 THEN substr(identity, 1, instr(identity, '|char:') - 1) ELSE identity END");
 
 // Unreal sets an empty string as NULL, so text that may be empty needs IFNULL in the SQL.
 template <typename... Ts>
@@ -78,10 +83,9 @@ void FBbsStore::Close()
 	}
 }
 
-bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArray<FBbsBoardSettings>& Boards, int32 InMaxMessages, int32 InMaxMail, FString& OutError)
+bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArray<FBbsBoardSettings>& Boards, const FBbsLimits& InLimits, FString& OutError)
 {
-	MaxMessages = InMaxMessages;
-	MaxMail = InMaxMail;
+	Limits = InLimits;
 	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
 	if (!Db.Open(*Path, ESQLiteDatabaseOpenMode::ReadWriteCreate))
 	{
@@ -95,6 +99,12 @@ bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArra
 		OutError = FString::Printf(TEXT("%s was made by a newer version of HeyoteBBS"), *Path);
 		Close();
 		return false;
+	}
+
+	if (Version > 0 && Version < SchemaVersion && BbsBackup::Make(*this, Path, TEXT("upgrade"), 3).IsEmpty())
+	{
+		// An upgrade either works or changes nothing, so it can go on.
+		UE_LOG(LogHeyoteBBS, Warning, TEXT("Unable to back up %s before upgrading it."), *Path);
 	}
 
 	bool bOk = Db.Execute(TEXT("BEGIN IMMEDIATE"));
@@ -133,11 +143,89 @@ bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArra
 		{
 			bOk = bOk && Db.Execute(Sql);
 		}
+	}
+	if (Version < 3)
+	{
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE messages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"));
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE mail ADD COLUMN saved INTEGER NOT NULL DEFAULT 0"));
+		// Who a post counts against: the author's group when they wrote it, or else the author.
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE messages ADD COLUMN counts_for TEXT NOT NULL DEFAULT ''"));
+		bOk = bOk && Db.Execute(TEXT("UPDATE messages SET counts_for = 'player:' || author_id"));
+		// Not worked out from messages, or deleting them would get around the limit.
+		bOk = bOk && Db.Execute(TEXT("CREATE TABLE recent_posts(id INTEGER PRIMARY KEY, counts_for TEXT NOT NULL, posted_at INTEGER NOT NULL)"));
+	}
+	if (Version < 4)
+	{
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE players ADD COLUMN group_key TEXT NOT NULL DEFAULT ''"));
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE players ADD COLUMN leads INTEGER NOT NULL DEFAULT 0"));
+		bOk = bOk && Db.Execute(TEXT("CREATE TABLE rights(system_id INTEGER NOT NULL, player_id INTEGER NOT NULL, rights INTEGER NOT NULL, PRIMARY KEY(system_id, player_id)) WITHOUT ROWID"));
+	}
+	if (Version < 5)
+	{
+		// Each group starts with another color than the last, and none with the server's.
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE systems ADD COLUMN color INTEGER NOT NULL DEFAULT 0"));
+		bOk = bOk && Run(TEXT("UPDATE systems SET color = 1 + (id - 2) % ? WHERE id > 1"), int32(bbs::kGlowCount - 1));
+	}
+	if (Version < 6)
+	{
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE systems ADD COLUMN color2 INTEGER NOT NULL DEFAULT -1"));
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE systems ADD COLUMN idle TEXT NOT NULL DEFAULT ''"));
+		TArray<int64> Groups;
+		Query(TEXT("SELECT id FROM systems WHERE id > 1"), [&Groups](const FSQLitePreparedStatement& Row) { Groups.Add(GetInt(Row, 0)); });
+		for (const int64 Group : Groups)
+		{
+			bOk = bOk && Run(TEXT("UPDATE systems SET color2 = ? WHERE id = ?"), int32(bbs::StartColor2(Group)), Group);
+		}
+	}
+	if (Version < 7)
+	{
+		static const TCHAR* Changes[] = {
+			// Chosen on a terminal, and by the settings the last time they logged on.
+			TEXT("ALTER TABLE players ADD COLUMN level INTEGER NOT NULL DEFAULT 0"),
+			TEXT("ALTER TABLE players ADD COLUMN fixed_level INTEGER NOT NULL DEFAULT 0"),
+			// Without the character, so that a new character is no way around a ban.
+			TEXT("ALTER TABLE players ADD COLUMN account TEXT NOT NULL DEFAULT ''"),
+			TEXT("CREATE INDEX players_account ON players(account)"),
+			TEXT("CREATE TABLE sanctions(account TEXT PRIMARY KEY, muted_until INTEGER NOT NULL DEFAULT 0, banned_until INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID"),
+			TEXT("CREATE TABLE reports(id INTEGER PRIMARY KEY AUTOINCREMENT, kind INTEGER NOT NULL, target_id INTEGER NOT NULL, author_id INTEGER NOT NULL, author TEXT NOT NULL, "
+				 "place TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, reported_at INTEGER NOT NULL, closed_at INTEGER NOT NULL DEFAULT 0)"),
+			TEXT("CREATE INDEX reports_target ON reports(kind, target_id)"),
+			TEXT("CREATE TABLE reported_by(report_id INTEGER NOT NULL, player_id INTEGER NOT NULL, reported_at INTEGER NOT NULL, PRIMARY KEY(report_id, player_id)) WITHOUT ROWID"),
+			TEXT("CREATE TABLE staff_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL)"),
+			TEXT("ALTER TABLE systems ADD COLUMN idle_by INTEGER NOT NULL DEFAULT 0"),
+			// Changed on a terminal, so the settings no longer decide about it.
+			TEXT("ALTER TABLE boards ADD COLUMN edited INTEGER NOT NULL DEFAULT 0"),
+		};
+		for (const TCHAR* Sql : Changes)
+		{
+			bOk = bOk && Db.Execute(Sql);
+		}
+		bOk = bOk && Run(*FString::Printf(TEXT("UPDATE players SET account = %s"), AccountSql));
+	}
+	if (Version < 8)
+	{
+		static const TCHAR* Changes[] = {
+			// Closed ones have no group, so that it can start another. The old one is kept apart.
+			TEXT("ALTER TABLE systems ADD COLUMN closed_at INTEGER NOT NULL DEFAULT 0"),
+			TEXT("ALTER TABLE systems ADD COLUMN closed_key TEXT NOT NULL DEFAULT ''"),
+			TEXT("ALTER TABLE systems ADD COLUMN offered_to TEXT NOT NULL DEFAULT ''"),
+			TEXT("ALTER TABLE systems ADD COLUMN offered_player INTEGER NOT NULL DEFAULT 0"),
+			TEXT("ALTER TABLE systems ADD COLUMN leader_id INTEGER NOT NULL DEFAULT 0"),
+			TEXT("UPDATE systems SET leader_id = IFNULL((SELECT id FROM players p WHERE p.group_key = systems.group_key AND p.leads = 1 ORDER BY p.last_seen DESC LIMIT 1), 0)"),
+		};
+		for (const TCHAR* Sql : Changes)
+		{
+			bOk = bOk && Db.Execute(Sql);
+		}
 		bOk = bOk && Db.SetUserVersion(SchemaVersion);
 	}
+	// What is kept about players isn't kept for longer than it is needed.
+	bOk = bOk && Run(TEXT("DELETE FROM sanctions WHERE muted_until <= ? AND banned_until <= ?"), Now(), Now());
+	bOk = bOk && Run(TEXT("DELETE FROM reports WHERE closed_at > 0 AND closed_at < ?"), Now() - 90 * 86400);
+	bOk = bOk && Run(TEXT("DELETE FROM reported_by WHERE report_id NOT IN (SELECT id FROM reports)"));
 	bOk = bOk && Run(TEXT("UPDATE systems SET name = IFNULL(?, '') WHERE id = 1"), SystemName);
 	// A board that is no longer in the settings is hidden, not deleted.
-	bOk = bOk && Run(TEXT("UPDATE boards SET position = -1 WHERE system_id = 1"));
+	bOk = bOk && Run(TEXT("UPDATE boards SET position = -1 WHERE system_id = 1 AND edited = 0"));
 	for (int32 i = 0; i < Boards.Num(); ++i)
 	{
 		const FBbsBoardSettings& B = Boards[i];
@@ -147,7 +235,7 @@ bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArra
 			continue;
 		}
 		bOk = bOk && Run(TEXT("INSERT INTO boards(tag, name, description, read_only, position, shared) VALUES(?, ?, IFNULL(?, ''), ?, ?, ?) "
-							  "ON CONFLICT(tag) DO UPDATE SET name = excluded.name, description = excluded.description, read_only = excluded.read_only, position = excluded.position, shared = excluded.shared"),
+							  "ON CONFLICT(tag) DO UPDATE SET name = excluded.name, description = excluded.description, read_only = excluded.read_only, position = excluded.position, shared = excluded.shared WHERE edited = 0"),
 						 B.Tag, B.Name.IsEmpty() ? B.Tag : B.Name, B.Description, int32(B.bReadOnly), i, int32(B.bShared));
 	}
 	bOk = bOk && Query(TEXT("SELECT value FROM info WHERE key = 'board_id'"), [this](const FSQLitePreparedStatement& Row) { Row.GetColumnValueByIndex(0, BoardId); });
@@ -162,7 +250,7 @@ bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArra
 	return bOk;
 }
 
-int64 FBbsStore::Login(const FString& Identity, const FString& Name)
+int64 FBbsStore::Login(const FString& Identity, const FString& Name, int32 FixedLevel)
 {
 	int64 Id = 0;
 	const auto GetId = [&Id](const FSQLitePreparedStatement& Row) { Id = GetInt(Row, 0); };
@@ -171,6 +259,7 @@ int64 FBbsStore::Login(const FString& Identity, const FString& Name)
 	{
 		Query(TEXT("INSERT INTO players(identity, name, last_seen) VALUES(?, ?, ?) RETURNING id"), GetId, Identity, Name, Now());
 	}
+	Run(*FString::Printf(TEXT("UPDATE players SET fixed_level = ?, account = %s WHERE id = ?"), AccountSql), FixedLevel, Id);
 	return Id;
 }
 
@@ -187,6 +276,10 @@ bool FBbsStore::ForgetPlayer(int64 PlayerId)
 	bOk = bOk && Run(TEXT("DELETE FROM messages WHERE author_id = ?"), PlayerId);
 	bOk = bOk && Run(TEXT("DELETE FROM mail WHERE from_id = ? OR to_id = ?"), PlayerId, PlayerId);
 	bOk = bOk && Run(TEXT("DELETE FROM blocks WHERE player_id = ? OR other_id = ?"), PlayerId, PlayerId);
+	bOk = bOk && Run(TEXT("DELETE FROM rights WHERE player_id = ?"), PlayerId);
+	bOk = bOk && Run(TEXT("DELETE FROM reports WHERE author_id = ?"), PlayerId);
+	bOk = bOk && Run(TEXT("DELETE FROM reported_by WHERE player_id = ? OR report_id NOT IN (SELECT id FROM reports)"), PlayerId);
+	// A ban or mute stays until it ends, or being forgotten would be a way around it.
 	bOk = bOk && Run(TEXT("DELETE FROM players WHERE id = ?"), PlayerId);
 	return Db.Execute(bOk ? TEXT("COMMIT") : TEXT("ROLLBACK")) && bOk;
 }
@@ -199,7 +292,7 @@ std::vector<bbs::Board> FBbsStore::Boards(int64_t UserId, int64_t SystemId)
 			   "JOIN systems s ON s.id = b.system_id "
 			   "LEFT JOIN messages m ON m.board_id = b.id AND m.author_id NOT IN (SELECT other_id FROM blocks WHERE player_id = ?) "
 			   "LEFT JOIN message_reads r ON r.message_id = m.id AND r.player_id = ? "
-			   "WHERE b.position >= 0 AND (b.system_id = ? OR (b.shared = 1 AND b.id IN (SELECT board_id FROM carries WHERE system_id = ?))) "
+			   "WHERE b.position >= 0 AND s.closed_at = 0 AND (b.system_id = ? OR (b.shared = 1 AND b.id IN (SELECT board_id FROM carries WHERE system_id = ?))) "
 			   "GROUP BY b.id ORDER BY b.system_id <> ?, b.system_id, b.position, b.id"),
 		  [&Out](const FSQLitePreparedStatement& Row) {
 			  bbs::Board B;
@@ -221,34 +314,34 @@ std::vector<bbs::Board> FBbsStore::Boards(int64_t UserId, int64_t SystemId)
 
 static bbs::System GetSystemRow(const FSQLitePreparedStatement& Row)
 {
-	return bbs::System{GetInt(Row, 0), GetText(Row, 1), GetText(Row, 2), static_cast<bbs::Visitors>(FMath::Clamp<int64>(GetInt(Row, 3), 0, 2))};
+	return bbs::System{GetInt(Row, 0), GetText(Row, 1), GetText(Row, 2), static_cast<bbs::Visitors>(FMath::Clamp<int64>(GetInt(Row, 3), 0, 2)), static_cast<int>(GetInt(Row, 4)), static_cast<int>(GetInt(Row, 5)), GetText(Row, 6), GetInt(Row, 7)};
 }
 
 std::vector<bbs::System> FBbsStore::Systems()
 {
 	std::vector<bbs::System> Out;
-	Query(TEXT("SELECT id, name, IFNULL(group_key, ''), visitors FROM systems ORDER BY id"), [&Out](const FSQLitePreparedStatement& Row) { Out.push_back(GetSystemRow(Row)); });
+	Query(TEXT("SELECT id, name, IFNULL(group_key, ''), visitors, color, color2, idle, idle_by FROM systems WHERE closed_at = 0 ORDER BY id"), [&Out](const FSQLitePreparedStatement& Row) { Out.push_back(GetSystemRow(Row)); });
 	return Out;
 }
 
 std::optional<bbs::System> FBbsStore::GetSystem(int64_t SystemId)
 {
 	std::optional<bbs::System> Out;
-	Query(TEXT("SELECT id, name, IFNULL(group_key, ''), visitors FROM systems WHERE id = ?"), [&Out](const FSQLitePreparedStatement& Row) { Out = GetSystemRow(Row); }, int64(SystemId));
+	Query(TEXT("SELECT id, name, IFNULL(group_key, ''), visitors, color, color2, idle, idle_by FROM systems WHERE closed_at = 0 AND id = ?"), [&Out](const FSQLitePreparedStatement& Row) { Out = GetSystemRow(Row); }, int64(SystemId));
 	return Out;
 }
 
 std::optional<bbs::System> FBbsStore::SystemOfGroup(const std::string& GroupKey)
 {
 	std::optional<bbs::System> Out;
-	Query(TEXT("SELECT id, name, group_key, visitors FROM systems WHERE group_key = ?"), [&Out](const FSQLitePreparedStatement& Row) { Out = GetSystemRow(Row); }, ToFString(GroupKey));
+	Query(TEXT("SELECT id, name, group_key, visitors, color, color2, idle, idle_by FROM systems WHERE group_key = ?"), [&Out](const FSQLitePreparedStatement& Row) { Out = GetSystemRow(Row); }, ToFString(GroupKey));
 	return Out;
 }
 
 bool FBbsStore::IsNameTaken(const FString& Name, int64 ExceptSystemId)
 {
 	int64 Count = 0;
-	Query(TEXT("SELECT COUNT(*) FROM systems WHERE name = ? COLLATE NOCASE AND id <> ?"), [&Count](const FSQLitePreparedStatement& Row) { Count = GetInt(Row, 0); }, Name, ExceptSystemId);
+	Query(TEXT("SELECT COUNT(*) FROM systems WHERE name = ? COLLATE NOCASE AND id <> ? AND closed_at = 0"), [&Count](const FSQLitePreparedStatement& Row) { Count = GetInt(Row, 0); }, Name, ExceptSystemId);
 	return Count > 0;
 }
 
@@ -258,12 +351,27 @@ int64_t FBbsStore::CreateSystem(const std::string& GroupKey, const std::string& 
 	if (!GroupKey.empty() && !Name.empty() && !IsNameTaken(ToFString(Name), 0))
 	{
 		Query(TEXT("INSERT INTO systems(group_key, name) VALUES(?, ?) RETURNING id"), [&Id](const FSQLitePreparedStatement& Row) { Id = GetInt(Row, 0); }, ToFString(GroupKey), ToFString(Name));
+		SetColors(Id, bbs::StartColor(Id), bbs::StartColor2(Id));
+		NoteLeader(Id);
 	}
 	return Id;
 }
 
+void FBbsStore::SetColors(int64_t SystemId, int Color, int Color2)
+{
+	++SystemsVersion;
+	Run(TEXT("UPDATE systems SET color = ?, color2 = ? WHERE id = ?"), int32(Color), int32(Color2), int64(SystemId));
+}
+
+void FBbsStore::SetIdle(int64_t SystemId, const std::string& Text, int64_t ByUser)
+{
+	++SystemsVersion;
+	Run(TEXT("UPDATE systems SET idle = IFNULL(?, ''), idle_by = ? WHERE id = ?"), ToFString(Text), int64(ByUser), int64(SystemId));
+}
+
 bool FBbsStore::UpdateSystem(int64_t SystemId, const std::string& Name, bbs::Visitors Access)
 {
+	++SystemsVersion;
 	return !Name.empty() && !IsNameTaken(ToFString(Name), SystemId) &&
 		   Run(TEXT("UPDATE systems SET name = ?, visitors = ? WHERE id = ? AND id <> 1"), ToFString(Name), static_cast<int32>(Access), int64(SystemId));
 }
@@ -272,14 +380,14 @@ int64_t FBbsStore::AddBoard(int64_t SystemId, const std::string& Name)
 {
 	int64 Id = 0;
 	// Only the boards in the settings need a tag that means something.
-	Query(TEXT("INSERT INTO boards(tag, name, description, read_only, position, system_id) VALUES(?, ?, '', 0, 0, ?) RETURNING id"),
-		  [&Id](const FSQLitePreparedStatement& Row) { Id = GetInt(Row, 0); }, FGuid::NewGuid().ToString(EGuidFormats::Digits), ToFString(Name), int64(SystemId));
+	Query(TEXT("INSERT INTO boards(tag, name, description, read_only, position, edited, system_id) SELECT ?, ?, '', 0, IFNULL(MAX(position), -1) + 1, 1, ? FROM boards WHERE system_id = ? RETURNING id"),
+		  [&Id](const FSQLitePreparedStatement& Row) { Id = GetInt(Row, 0); }, FGuid::NewGuid().ToString(EGuidFormats::Digits), ToFString(Name), int64(SystemId), int64(SystemId));
 	return Id;
 }
 
 bool FBbsStore::UpdateBoard(int64_t InBoardId, bool bShared, bool bReadOnly)
 {
-	return Run(TEXT("UPDATE boards SET shared = ?, read_only = ? WHERE id = ?"), int32(bShared), int32(bReadOnly), int64(InBoardId));
+	return Run(TEXT("UPDATE boards SET shared = ?, read_only = ?, edited = 1 WHERE id = ?"), int32(bShared), int32(bReadOnly), int64(InBoardId));
 }
 
 bool FBbsStore::DeleteBoardsWhere(const TCHAR* Condition, int64 Id)
@@ -290,20 +398,31 @@ bool FBbsStore::DeleteBoardsWhere(const TCHAR* Condition, int64 Id)
 		   Run(*(TEXT("DELETE FROM boards WHERE id IN ") + Boards), Id);
 }
 
+bool FBbsStore::RenameBoard(int64_t InBoardId, const std::string& Name)
+{
+	return !Name.empty() && Run(TEXT("UPDATE boards SET name = ?, edited = 1 WHERE id = ?"), ToFString(Name), int64(InBoardId));
+}
+
 bool FBbsStore::DeleteBoard(int64_t InBoardId)
 {
-	const bool bOk = Db.Execute(TEXT("BEGIN IMMEDIATE")) && DeleteBoardsWhere(TEXT("id"), InBoardId);
+	bool bOk = Db.Execute(TEXT("BEGIN IMMEDIATE")) && DeleteBoardsWhere(TEXT("id"), InBoardId);
+	// One of the server's own leaves an empty, hidden row, or the settings would bring it back.
+	bOk = bOk && Run(TEXT("DELETE FROM message_reads WHERE message_id IN (SELECT id FROM messages WHERE board_id = ?)"), int64(InBoardId)) &&
+		  Run(TEXT("DELETE FROM messages WHERE board_id = ?"), int64(InBoardId)) && Run(TEXT("DELETE FROM carries WHERE board_id = ?"), int64(InBoardId)) &&
+		  Run(TEXT("UPDATE boards SET position = -1, edited = 1 WHERE id = ?"), int64(InBoardId));
 	return Db.Execute(bOk ? TEXT("COMMIT") : TEXT("ROLLBACK")) && bOk;
 }
 
 bool FBbsStore::DeleteSystem(int64 SystemId)
 {
-	if (SystemId == bbs::kMainSystem || !GetSystem(SystemId))
+	if (SystemId == bbs::kMainSystem || Count(TEXT("SELECT COUNT(*) FROM systems WHERE id = ?"), SystemId) == 0)
 	{
 		return false;
 	}
+	++SystemsVersion;
 	const bool bOk = Db.Execute(TEXT("BEGIN IMMEDIATE")) && DeleteBoardsWhere(TEXT("system_id"), SystemId) &&
-					 Run(TEXT("DELETE FROM carries WHERE system_id = ?"), SystemId) && Run(TEXT("DELETE FROM systems WHERE id = ?"), SystemId);
+					 Run(TEXT("DELETE FROM carries WHERE system_id = ?"), SystemId) && Run(TEXT("DELETE FROM rights WHERE system_id = ?"), SystemId) &&
+					 Run(TEXT("DELETE FROM systems WHERE id = ?"), SystemId);
 	return Db.Execute(bOk ? TEXT("COMMIT") : TEXT("ROLLBACK")) && bOk;
 }
 
@@ -311,7 +430,7 @@ std::vector<bbs::Board> FBbsStore::NetworkBoards(int64_t SystemId)
 {
 	std::vector<bbs::Board> Out;
 	Query(TEXT("SELECT b.id, b.name, b.system_id, s.name, b.id IN (SELECT board_id FROM carries WHERE system_id = ?) FROM boards b JOIN systems s ON s.id = b.system_id "
-			   "WHERE b.shared = 1 AND b.position >= 0 AND b.system_id <> ? ORDER BY b.system_id, b.position, b.id"),
+			   "WHERE b.shared = 1 AND b.position >= 0 AND s.closed_at = 0 AND b.system_id <> ? ORDER BY b.system_id, b.position, b.id"),
 		  [&Out](const FSQLitePreparedStatement& Row) {
 			  bbs::Board B;
 			  B.Id = GetInt(Row, 0);
@@ -332,6 +451,43 @@ void FBbsStore::SetCarried(int64_t SystemId, int64_t InBoardId, bool bCarried)
 		int64(SystemId), int64(InBoardId));
 }
 
+void FBbsStore::SetGroup(int64_t UserId, const bbs::Group& InGroup)
+{
+	const FString Key = ToFString(InGroup.Key);
+	Run(TEXT("UPDATE players SET group_key = IFNULL(?, ''), leads = ? WHERE id = ?"), Key, int32(InGroup.Leader), int64(UserId));
+	if (InGroup.Leader && !InGroup.Key.empty())
+	{
+		Run(TEXT("UPDATE systems SET leader_id = ? WHERE group_key = ?"), int64(UserId), Key);
+	}
+	Run(TEXT("DELETE FROM rights WHERE player_id = ? AND system_id NOT IN (SELECT id FROM systems WHERE group_key = ?)"), int64(UserId), Key);
+}
+
+std::vector<bbs::Member> FBbsStore::Members(int64_t SystemId)
+{
+	std::vector<bbs::Member> Out;
+	Query(TEXT("SELECT p.id, p.name, p.leads, IFNULL(r.rights, 0) FROM systems s JOIN players p ON p.group_key = s.group_key "
+			   "LEFT JOIN rights r ON r.system_id = s.id AND r.player_id = p.id WHERE s.id = ? ORDER BY p.leads DESC, p.name COLLATE NOCASE, p.id"),
+		  [&Out](const FSQLitePreparedStatement& Row) {
+			  Out.push_back(bbs::Member{bbs::User{GetInt(Row, 0), GetText(Row, 1)}, GetInt(Row, 2) != 0, static_cast<int>(GetInt(Row, 3))});
+		  },
+		  int64(SystemId));
+	return Out;
+}
+
+int FBbsStore::Rights(int64_t SystemId, int64_t UserId)
+{
+	int64 Out = 0;
+	Query(TEXT("SELECT rights FROM rights WHERE system_id = ? AND player_id = ?"), [&Out](const FSQLitePreparedStatement& Row) { Out = GetInt(Row, 0); }, int64(SystemId), int64(UserId));
+	return static_cast<int>(Out);
+}
+
+void FBbsStore::SetRights(int64_t SystemId, int64_t UserId, int InRights)
+{
+	// Only for a member, as far as is known now.
+	Run(TEXT("INSERT OR REPLACE INTO rights(system_id, player_id, rights) SELECT s.id, p.id, ? FROM systems s JOIN players p ON p.group_key = s.group_key WHERE s.id = ? AND p.id = ?"),
+		int32(InRights & bbs::right::All), int64(SystemId), int64(UserId));
+}
+
 static bbs::Message GetMessageRow(const FSQLitePreparedStatement& Row)
 {
 	bbs::Message M;
@@ -341,15 +497,16 @@ static bbs::Message GetMessageRow(const FSQLitePreparedStatement& Row)
 	M.Subject = GetText(Row, 3);
 	M.PostedAt = GetInt(Row, 4);
 	M.Unread = GetInt(Row, 5) != 0;
+	M.Kept = GetInt(Row, 6) != 0;
 	return M;
 }
 
 std::vector<bbs::Message> FBbsStore::Messages(int64_t UserId, int64_t InBoardId)
 {
 	std::vector<bbs::Message> Out;
-	Query(TEXT("SELECT m.id, m.author_id, p.name, m.subject, m.posted_at, r.message_id IS NULL FROM messages m JOIN players p ON p.id = m.author_id "
+	Query(TEXT("SELECT m.id, m.author_id, p.name, m.subject, m.posted_at, r.message_id IS NULL, m.pinned FROM messages m JOIN players p ON p.id = m.author_id "
 			   "LEFT JOIN message_reads r ON r.message_id = m.id AND r.player_id = ? "
-			   "WHERE m.board_id = ? AND m.author_id NOT IN (SELECT other_id FROM blocks WHERE player_id = ?) ORDER BY m.id DESC"),
+			   "WHERE m.board_id = ? AND m.author_id NOT IN (SELECT other_id FROM blocks WHERE player_id = ?) ORDER BY m.pinned DESC, m.id DESC"),
 		  [&Out](const FSQLitePreparedStatement& Row) { Out.push_back(GetMessageRow(Row)); }, int64(UserId), int64(InBoardId), int64(UserId));
 	return Out;
 }
@@ -357,10 +514,10 @@ std::vector<bbs::Message> FBbsStore::Messages(int64_t UserId, int64_t InBoardId)
 std::optional<bbs::Message> FBbsStore::Read(int64_t UserId, int64_t MessageId)
 {
 	std::optional<bbs::Message> Out;
-	Query(TEXT("SELECT m.id, m.author_id, p.name, m.subject, m.posted_at, 0, m.body FROM messages m JOIN players p ON p.id = m.author_id WHERE m.id = ?"),
+	Query(TEXT("SELECT m.id, m.author_id, p.name, m.subject, m.posted_at, 0, m.pinned, m.body FROM messages m JOIN players p ON p.id = m.author_id WHERE m.id = ?"),
 		  [&Out](const FSQLitePreparedStatement& Row) {
 			  Out = GetMessageRow(Row);
-			  Out->Body = GetText(Row, 6);
+			  Out->Body = GetText(Row, 7);
 		  },
 		  int64(MessageId));
 	if (Out)
@@ -370,16 +527,109 @@ std::optional<bbs::Message> FBbsStore::Read(int64_t UserId, int64_t MessageId)
 	return Out;
 }
 
-bool FBbsStore::Post(int64_t UserId, int64_t InBoardId, const std::string& Subject, const std::string& Body)
+static FString CountsFor(int64 UserId, const std::string& GroupKey)
 {
+	return GroupKey.empty() ? FString::Printf(TEXT("player:%lld"), UserId) : TEXT("group:") + ToFString(GroupKey);
+}
+
+int64 FBbsStore::Count(const TCHAR* Sql, int64 Id)
+{
+	int64 Out = 0;
+	Query(Sql, [&Out](const FSQLitePreparedStatement& Row) { Out = GetInt(Row, 0); }, Id);
+	return Out;
+}
+
+int FBbsStore::RecentPosts(int64_t UserId, const std::string& GroupKey)
+{
+	int64 Out = 0;
+	Query(TEXT("SELECT COUNT(*) FROM recent_posts WHERE counts_for = ? AND posted_at > ?"), [&Out](const FSQLitePreparedStatement& Row) { Out = GetInt(Row, 0); },
+		  CountsFor(UserId, GroupKey), Now() - 3600);
+	return static_cast<int>(Out);
+}
+
+bool FBbsStore::DropOne(const TCHAR* Boards, int64 Id, int64 SystemId, int64 NewId, const FString& Poster, bool& bOutDropped)
+{
+	bOutDropped = false;
+	const auto Dropped = [&bOutDropped](const FSQLitePreparedStatement&) { bOutDropped = true; };
+	// The group that hosts the boards is exempt, unless visitors have less than their share.
+	FString Host;
+	Query(TEXT("SELECT 'group:' || IFNULL(group_key, '') FROM systems WHERE id = ?"), [&Host](const FSQLitePreparedStatement& Row) { Row.GetColumnValueByIndex(0, Host); }, SystemId);
+	int64 All = 0;
+	int64 Visitors = 0;
+	bool bOk = Query(*FString::Printf(TEXT("SELECT COUNT(*), IFNULL(SUM(counts_for <> ?), 0) FROM messages WHERE board_id IN (%s)"), Boards),
+					 [&](const FSQLitePreparedStatement& Row) {
+						 All = GetInt(Row, 0);
+						 Visitors = GetInt(Row, 1);
+					 },
+					 Host, Id);
+	if (bOk && (SystemId == bbs::kMainSystem || Visitors * 100 > All * Limits.VisitorShare))
+	{
+		bOk = Query(*FString::Printf(TEXT("DELETE FROM messages WHERE id = (SELECT id FROM messages WHERE board_id IN (%s) AND id <> ? AND pinned = 0 AND counts_for = ("
+										  "SELECT counts_for FROM messages WHERE board_id IN (%s) AND pinned = 0 AND counts_for <> ? "
+										  "GROUP BY counts_for ORDER BY COUNT(*) DESC, counts_for = ? DESC, MIN(id) LIMIT 1) ORDER BY id LIMIT 1) RETURNING id"), Boards, Boards),
+					Dropped, Id, NewId, Id, Host, Poster);
+	}
+	if (bOk && !bOutDropped)
+	{
+		// Pinned ones go last.
+		bOk = Query(*FString::Printf(TEXT("DELETE FROM messages WHERE id = (SELECT id FROM messages WHERE board_id IN (%s) AND id <> ? ORDER BY pinned, id LIMIT 1) RETURNING id"), Boards),
+					Dropped, Id, NewId);
+	}
+	return bOk;
+}
+
+bool FBbsStore::DropOldMessages(int64 InBoardId, int64 NewId, const FString& Poster)
+{
+	static const TCHAR* OneBoard = TEXT("SELECT ?");
+	static const TCHAR* OneSystem = TEXT("SELECT id FROM boards WHERE system_id = ?");
+	const int64 SystemId = Count(TEXT("SELECT system_id FROM boards WHERE id = ?"), InBoardId);
+	// Each loop stops when there is nothing left to drop.
+	bool bDropped = true;
+	while (bDropped && Count(TEXT("SELECT COUNT(*) FROM messages WHERE board_id = ?"), InBoardId) > Limits.PerBoard)
+	{
+		if (!DropOne(OneBoard, InBoardId, SystemId, NewId, Poster, bDropped))
+		{
+			return false;
+		}
+	}
+	bDropped = true;
+	while (bDropped && Limits.PerGroup > 0 && SystemId != bbs::kMainSystem &&
+		   Count(TEXT("SELECT COUNT(*) FROM messages WHERE board_id IN (SELECT id FROM boards WHERE system_id = ?)"), SystemId) > Limits.PerGroup)
+	{
+		if (!DropOne(OneSystem, SystemId, SystemId, NewId, Poster, bDropped))
+		{
+			return false;
+		}
+	}
+	bDropped = true;
+	while (bDropped && Limits.OnServer > 0 && Count(TEXT("SELECT COUNT(*) FROM messages WHERE id > ?"), 0) > Limits.OnServer)
+	{
+		// From the group whose boards hold the most. The server's own boards are the last to lose any.
+		const int64 Biggest = Count(TEXT("SELECT b.system_id FROM messages m JOIN boards b ON b.id = m.board_id WHERE m.id <> ? GROUP BY b.system_id "
+										 "ORDER BY b.system_id = 1, COUNT(*) DESC LIMIT 1"), NewId);
+		if (!DropOne(OneSystem, Biggest, Biggest, NewId, Poster, bDropped))
+		{
+			return false;
+		}
+	}
+	return Run(TEXT("DELETE FROM message_reads WHERE message_id NOT IN (SELECT id FROM messages)"));
+}
+
+bool FBbsStore::Post(int64_t UserId, int64_t InBoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey)
+{
+	const FString Payer = CountsFor(UserId, GroupKey);
+	int64 NewId = 0;
 	bool bOk = Db.Execute(TEXT("BEGIN IMMEDIATE"));
-	bOk = bOk && Run(TEXT("INSERT INTO messages(board_id, author_id, subject, body, posted_at) VALUES(?, ?, IFNULL(?, ''), IFNULL(?, ''), ?)"), int64(InBoardId), int64(UserId),
-					 ToFString(Subject), ToFString(Body), Now());
+	bOk = bOk && Query(TEXT("INSERT INTO messages(board_id, author_id, subject, body, posted_at, counts_for) VALUES(?, ?, IFNULL(?, ''), IFNULL(?, ''), ?, ?) RETURNING id"),
+					   [&NewId](const FSQLitePreparedStatement& Row) { NewId = GetInt(Row, 0); }, int64(InBoardId), int64(UserId), ToFString(Subject), ToFString(Body), Now(), Payer);
+	bOk = bOk && NewId != 0;
 	// Your own post isn't new to you.
-	bOk = bOk && Run(TEXT("INSERT INTO message_reads(player_id, message_id) VALUES(?, last_insert_rowid())"), int64(UserId));
-	bOk = bOk && Run(TEXT("DELETE FROM messages WHERE board_id = ? AND id NOT IN (SELECT id FROM messages WHERE board_id = ? ORDER BY id DESC LIMIT ?)"),
-					 int64(InBoardId), int64(InBoardId), MaxMessages);
-	bOk = bOk && Run(TEXT("DELETE FROM message_reads WHERE message_id NOT IN (SELECT id FROM messages)"));
+	bOk = bOk && Run(TEXT("INSERT INTO message_reads(player_id, message_id) VALUES(?, ?)"), int64(UserId), NewId);
+	bOk = bOk && Run(TEXT("DELETE FROM recent_posts WHERE posted_at <= ?"), Now() - 3600);
+	bOk = bOk && Run(TEXT("INSERT INTO recent_posts(counts_for, posted_at) SELECT ?, ? FROM boards b JOIN systems s ON s.id = b.system_id "
+						  "WHERE b.id = ? AND 'group:' || IFNULL(s.group_key, '') <> ?"),
+					 Payer, Now(), int64(InBoardId), Payer);
+	bOk = bOk && DropOldMessages(InBoardId, NewId, Payer);
 	return Db.Execute(bOk ? TEXT("COMMIT") : TEXT("ROLLBACK")) && bOk;
 }
 
@@ -398,7 +648,7 @@ int FBbsStore::UnreadMail(int64_t UserId)
 std::vector<bbs::Message> FBbsStore::Mail(int64_t UserId)
 {
 	std::vector<bbs::Message> Out;
-	Query(TEXT("SELECT m.id, m.from_id, p.name, m.subject, m.sent_at, m.is_read = 0 FROM mail m JOIN players p ON p.id = m.from_id WHERE m.to_id = ? ORDER BY m.id DESC"),
+	Query(TEXT("SELECT m.id, m.from_id, p.name, m.subject, m.sent_at, m.is_read = 0, m.saved FROM mail m JOIN players p ON p.id = m.from_id WHERE m.to_id = ? ORDER BY m.id DESC"),
 		  [&Out](const FSQLitePreparedStatement& Row) { Out.push_back(GetMessageRow(Row)); }, int64(UserId));
 	return Out;
 }
@@ -406,10 +656,10 @@ std::vector<bbs::Message> FBbsStore::Mail(int64_t UserId)
 std::optional<bbs::Message> FBbsStore::ReadMail(int64_t UserId, int64_t MailId)
 {
 	std::optional<bbs::Message> Out;
-	Query(TEXT("SELECT m.id, m.from_id, p.name, m.subject, m.sent_at, 0, m.body FROM mail m JOIN players p ON p.id = m.from_id WHERE m.id = ? AND m.to_id = ?"),
+	Query(TEXT("SELECT m.id, m.from_id, p.name, m.subject, m.sent_at, 0, m.saved, m.body FROM mail m JOIN players p ON p.id = m.from_id WHERE m.id = ? AND m.to_id = ?"),
 		  [&Out](const FSQLitePreparedStatement& Row) {
 			  Out = GetMessageRow(Row);
-			  Out->Body = GetText(Row, 6);
+			  Out->Body = GetText(Row, 7);
 		  },
 		  int64(MailId), int64(UserId));
 	if (Out)
@@ -428,14 +678,39 @@ bool FBbsStore::SendMail(int64_t FromId, int64_t ToId, const std::string& Subjec
 	bool bOk = Db.Execute(TEXT("BEGIN IMMEDIATE"));
 	bOk = bOk && Run(TEXT("INSERT INTO mail(from_id, to_id, subject, body, sent_at) VALUES(?, ?, IFNULL(?, ''), IFNULL(?, ''), ?)"), int64(FromId), int64(ToId), ToFString(Subject),
 					 ToFString(Body), Now());
-	bOk = bOk && Run(TEXT("DELETE FROM mail WHERE to_id = ? AND id NOT IN (SELECT id FROM mail WHERE to_id = ? ORDER BY id DESC LIMIT ?)"), int64(ToId),
-					 int64(ToId), MaxMail);
+	// Past the limit, whoever sent the most loses their oldest, so that nobody can flood out the rest. Mail that
+	// the player saved goes only when there is nothing else but the new one.
+	const int64 NewId = Count(TEXT("SELECT IFNULL(MAX(id), 0) FROM mail WHERE to_id = ?"), ToId);
+	bool bDropped = true;
+	while (bOk && bDropped && Count(TEXT("SELECT COUNT(*) FROM mail WHERE to_id = ?"), ToId) > Limits.MailPerPlayer)
+	{
+		bDropped = false;
+		const auto Dropped = [&bDropped](const FSQLitePreparedStatement&) { bDropped = true; };
+		bOk = Query(TEXT("DELETE FROM mail WHERE id = (SELECT id FROM mail WHERE to_id = ? AND id <> ? AND saved = 0 AND from_id = ("
+						 "SELECT from_id FROM mail WHERE to_id = ? AND saved = 0 GROUP BY from_id ORDER BY COUNT(*) DESC, from_id = ? DESC, MIN(id) LIMIT 1) "
+						 "ORDER BY id LIMIT 1) RETURNING id"),
+					Dropped, int64(ToId), NewId, int64(ToId), int64(FromId));
+		if (bOk && !bDropped)
+		{
+			bOk = Query(TEXT("DELETE FROM mail WHERE id = (SELECT id FROM mail WHERE to_id = ? AND id <> ? ORDER BY saved, id LIMIT 1) RETURNING id"), Dropped, int64(ToId), NewId);
+		}
+	}
 	return Db.Execute(bOk ? TEXT("COMMIT") : TEXT("ROLLBACK")) && bOk;
 }
 
 bool FBbsStore::DeleteMail(int64_t UserId, int64_t MailId)
 {
 	return Run(TEXT("DELETE FROM mail WHERE id = ? AND to_id = ?"), int64(MailId), int64(UserId));
+}
+
+bool FBbsStore::SetPinned(int64_t MessageId, bool bPinned)
+{
+	return Run(TEXT("UPDATE messages SET pinned = ? WHERE id = ?"), int32(bPinned), int64(MessageId));
+}
+
+bool FBbsStore::SetSaved(int64_t UserId, int64_t MailId, bool bSaved)
+{
+	return Run(TEXT("UPDATE mail SET saved = ? WHERE id = ? AND to_id = ?"), int32(bSaved), int64(MailId), int64(UserId));
 }
 
 std::vector<bbs::User> FBbsStore::FindUsers(const std::string& NameOrNumber)
@@ -466,4 +741,270 @@ bool FBbsStore::IsBlocked(int64_t UserId, int64_t OtherId)
 	Query(TEXT("SELECT COUNT(*) FROM blocks WHERE player_id = ? AND other_id = ?"), [&Count](const FSQLitePreparedStatement& Row) { Count = GetInt(Row, 0); },
 		  int64(UserId), int64(OtherId));
 	return Count > 0;
+}
+
+// ------------------------------------------------------------------------------------- The server's staff
+
+bbs::Standing FBbsStore::GetStanding(int64_t UserId)
+{
+	bbs::Standing Out;
+	Query(TEXT("SELECT MAX(p.level, p.fixed_level), p.fixed_level, (SELECT MAX(MAX(q.level, q.fixed_level)) FROM players q WHERE q.account = p.account), "
+			   "IFNULL(s.muted_until, 0), IFNULL(s.banned_until, 0) FROM players p LEFT JOIN sanctions s ON s.account = p.account WHERE p.id = ?"),
+		  [&Out](const FSQLitePreparedStatement& Row) {
+			  const auto Active = [&Row](int32 Column) { return GetInt(Row, Column) > Now() ? GetInt(Row, Column) : 0; };
+			  Out.Level = static_cast<int>(GetInt(Row, 0));
+			  Out.FixedLevel = static_cast<int>(GetInt(Row, 1));
+			  Out.AccountLevel = static_cast<int>(GetInt(Row, 2));
+			  Out.MutedUntil = Active(3);
+			  Out.BannedUntil = Active(4);
+		  },
+		  int64(UserId));
+	return Out;
+}
+
+bool FBbsStore::SetLevel(int64_t UserId, int Level)
+{
+	int64 Id = 0;
+	Query(TEXT("UPDATE players SET level = ? WHERE id = ? RETURNING id"), [&Id](const FSQLitePreparedStatement& Row) { Id = GetInt(Row, 0); },
+		  int32(FMath::Clamp(Level, bbs::level::Player, bbs::level::Sysop)), int64(UserId));
+	return Id != 0;
+}
+
+bool FBbsStore::SetSanction(const TCHAR* Column, int64 UserId, int64 Seconds)
+{
+	const int64 Until = Seconds < 0 ? int64(bbs::kForever) : Seconds == 0 ? 0 : Now() + Seconds;
+	return Run(*FString::Printf(TEXT("INSERT INTO sanctions(account, %s) SELECT account, ? FROM players WHERE id = ? ON CONFLICT(account) DO UPDATE SET %s = excluded.%s"), Column, Column, Column),
+			   Until, UserId);
+}
+
+std::vector<bbs::PlayerInfo> FBbsStore::Players(const std::string& Filter)
+{
+	std::vector<bbs::PlayerInfo> Out;
+	const auto Add = [&Out](const FSQLitePreparedStatement& Row) {
+		Out.push_back(bbs::PlayerInfo{bbs::User{GetInt(Row, 0), GetText(Row, 1)}, GetInt(Row, 2), bbs::Standing{}});
+	};
+	const FString Text = ToFString(Filter);
+	if (Text.StartsWith(TEXT("#")))
+	{
+		Query(TEXT("SELECT id, name, last_seen FROM players WHERE id = ?"), Add, FCString::Atoi64(*Text.Mid(1)));
+	}
+	else
+	{
+		Query(TEXT("SELECT id, name, last_seen FROM players WHERE instr(lower(name), lower(IFNULL(?, ''))) > 0 ORDER BY last_seen DESC, id DESC LIMIT 200"), Add, Text);
+	}
+	for (bbs::PlayerInfo& Player : Out)
+	{
+		Player.State = GetStanding(Player.Who.Id);
+	}
+	return Out;
+}
+
+int FBbsStore::DeletePostsOf(int64_t UserId)
+{
+	const int64 Posts = Count(TEXT("SELECT COUNT(*) FROM messages WHERE author_id = ?"), UserId);
+	bool bOk = Db.Execute(TEXT("BEGIN IMMEDIATE"));
+	bOk = bOk && Run(TEXT("DELETE FROM message_reads WHERE message_id IN (SELECT id FROM messages WHERE author_id = ?)"), int64(UserId));
+	bOk = bOk && Run(TEXT("DELETE FROM messages WHERE author_id = ?"), int64(UserId));
+	return Db.Execute(bOk ? TEXT("COMMIT") : TEXT("ROLLBACK")) && bOk ? static_cast<int>(Posts) : 0;
+}
+
+bbs::ReportResult FBbsStore::AddReport(int64_t UserId, const bbs::Report& Item)
+{
+	using bbs::ReportResult;
+	// So that nobody can bury the real ones. All characters of an account count together.
+	if (Limits.ReportsPerHour > 0 && Count(TEXT("SELECT COUNT(*) FROM reported_by WHERE reported_at > strftime('%s', 'now') - 3600 AND player_id IN "
+				   "(SELECT id FROM players WHERE account = (SELECT account FROM players WHERE id = ?))"), UserId) >= Limits.ReportsPerHour)
+	{
+		return ReportResult::TooMany;
+	}
+	// The same thing again is the same report. An idle screen that has changed since is another.
+	int64 Id = 0;
+	int64 Closed = 0;
+	Query(TEXT("SELECT id, closed_at FROM reports WHERE kind = ? AND target_id = ? AND subject = IFNULL(?, '') AND body = IFNULL(?, '') ORDER BY id DESC LIMIT 1"),
+		  [&](const FSQLitePreparedStatement& Row) {
+			  Id = GetInt(Row, 0);
+			  Closed = GetInt(Row, 1);
+		  },
+		  static_cast<int32>(Item.Kind), int64(Item.TargetId), ToFString(Item.Subject), ToFString(Item.Body));
+	if (Closed != 0)
+	{
+		return ReportResult::Settled;
+	}
+	bool bOk = Db.Execute(TEXT("BEGIN IMMEDIATE"));
+	if (Id == 0)
+	{
+		bOk = bOk && Query(TEXT("INSERT INTO reports(kind, target_id, author_id, author, place, subject, body, reported_at) "
+								"VALUES(?, ?, ?, IFNULL(?, ''), IFNULL(?, ''), IFNULL(?, ''), IFNULL(?, ''), ?) RETURNING id"),
+						   [&Id](const FSQLitePreparedStatement& Row) { Id = GetInt(Row, 0); }, static_cast<int32>(Item.Kind), int64(Item.TargetId), int64(Item.AuthorId),
+						   ToFString(Item.Author), ToFString(Item.Place), ToFString(Item.Subject), ToFString(Item.Body), Now());
+	}
+	bool bNew = false;
+	bOk = bOk && Id != 0 && Query(TEXT("INSERT OR IGNORE INTO reported_by(report_id, player_id, reported_at) VALUES(?, ?, ?) RETURNING report_id"),
+								  [&bNew](const FSQLitePreparedStatement&) { bNew = true; }, Id, int64(UserId), Now());
+	if (!Db.Execute(bOk ? TEXT("COMMIT") : TEXT("ROLLBACK")) || !bOk)
+	{
+		return ReportResult::Failed;
+	}
+	return bNew ? ReportResult::Sent : ReportResult::Already;
+}
+
+std::vector<bbs::Report> FBbsStore::Reports()
+{
+	std::vector<bbs::Report> Out;
+	// SQLite takes the other columns from the row that has the MIN, which is the first player's.
+	Query(TEXT("SELECT r.id, r.kind, r.target_id, r.author_id, r.author, r.place, r.subject, r.body, r.reported_at, COUNT(b.player_id), IFNULL(b.player_id, 0), IFNULL(p.name, ''), "
+			   "MIN(b.reported_at * 1000000 + b.player_id) FROM reports r LEFT JOIN reported_by b ON b.report_id = r.id LEFT JOIN players p ON p.id = b.player_id "
+			   "WHERE r.closed_at = 0 GROUP BY r.id ORDER BY r.id LIMIT 200"),
+		  [&Out](const FSQLitePreparedStatement& Row) {
+			  bbs::Report Item;
+			  Item.Id = GetInt(Row, 0);
+			  Item.Kind = static_cast<bbs::Report::What>(FMath::Clamp<int64>(GetInt(Row, 1), 0, 2));
+			  Item.TargetId = GetInt(Row, 2);
+			  Item.AuthorId = GetInt(Row, 3);
+			  Item.Author = GetText(Row, 4);
+			  Item.Place = GetText(Row, 5);
+			  Item.Subject = GetText(Row, 6);
+			  Item.Body = GetText(Row, 7);
+			  Item.At = GetInt(Row, 8);
+			  Item.Reporters = static_cast<int>(GetInt(Row, 9));
+			  Item.Reporter = bbs::User{GetInt(Row, 10), GetText(Row, 11)};
+			  Out.push_back(std::move(Item));
+		  });
+	return Out;
+}
+
+int FBbsStore::ReportCount()
+{
+	return static_cast<int>(Count(TEXT("SELECT COUNT(*) FROM reports WHERE closed_at = ?"), 0));
+}
+
+bool FBbsStore::CloseReport(int64_t ReportId)
+{
+	bool bClosed = false;
+	Query(TEXT("UPDATE reports SET closed_at = ? WHERE id = ? AND closed_at = 0 RETURNING id"), [&bClosed](const FSQLitePreparedStatement&) { bClosed = true; }, Now(), int64(ReportId));
+	return bClosed;
+}
+
+void FBbsStore::AddLog(const std::string& Who, const std::string& What)
+{
+	Run(TEXT("INSERT INTO staff_log(at, who, what) VALUES(?, IFNULL(?, ''), IFNULL(?, ''))"), Now(), ToFString(Who), ToFString(What));
+	Run(TEXT("DELETE FROM staff_log WHERE id <= (SELECT MAX(id) FROM staff_log) - 5000"));
+	UE_LOG(LogHeyoteBBS, Log, TEXT("%s %s"), *ToFString(Who), *ToFString(What));
+}
+
+std::vector<bbs::LogLine> FBbsStore::StaffLog()
+{
+	std::vector<bbs::LogLine> Out;
+	Query(TEXT("SELECT at, who, what FROM staff_log ORDER BY id DESC LIMIT 500"),
+		  [&Out](const FSQLitePreparedStatement& Row) { Out.push_back(bbs::LogLine{GetInt(Row, 0), GetText(Row, 1), GetText(Row, 2)}); });
+	return Out;
+}
+
+// ------------------------------------------------------------------------- Moving and closing a group's system
+
+void FBbsStore::NoteLeader(int64 SystemId)
+{
+	Run(TEXT("UPDATE systems SET leader_id = IFNULL((SELECT id FROM players p WHERE p.group_key = systems.group_key AND p.leads = 1 ORDER BY p.last_seen DESC, p.id DESC LIMIT 1), 0) WHERE id = ?"), SystemId);
+}
+
+std::vector<bbs::GroupBoard> FBbsStore::GroupBoards()
+{
+	std::vector<bbs::GroupBoard> Out;
+	Query(TEXT("SELECT s.id, s.name, IFNULL(s.group_key, s.closed_key), s.visitors, s.color, s.color2, s.idle, s.idle_by, s.closed_at, s.offered_to, s.offered_player, IFNULL(o.name, ''), "
+			   "IFNULL(l.id, 0), IFNULL(l.name, ''), IFNULL(l.last_seen, 0), (SELECT COUNT(*) FROM boards b WHERE b.system_id = s.id AND b.position >= 0), "
+			   "(SELECT COUNT(*) FROM messages m JOIN boards b ON b.id = m.board_id WHERE b.system_id = s.id) "
+			   "FROM systems s LEFT JOIN players l ON l.id = s.leader_id LEFT JOIN players o ON o.id = s.offered_player WHERE s.id <> 1 ORDER BY s.id"),
+		  [&Out](const FSQLitePreparedStatement& Row) {
+			  bbs::GroupBoard B;
+			  B.Info = GetSystemRow(Row);
+			  B.ClosedAt = GetInt(Row, 8);
+			  B.OfferedTo = GetText(Row, 9);
+			  B.OfferedPlayer = bbs::User{GetInt(Row, 10), GetText(Row, 11)};
+			  B.Leader = bbs::User{GetInt(Row, 12), GetText(Row, 13)};
+			  B.LeaderSeen = GetInt(Row, 14);
+			  B.Boards = static_cast<int>(GetInt(Row, 15));
+			  B.Messages = static_cast<int>(GetInt(Row, 16));
+			  Out.push_back(std::move(B));
+		  });
+	return Out;
+}
+
+bbs::Group FBbsStore::GroupOf(int64_t UserId)
+{
+	bbs::Group Out;
+	Query(TEXT("SELECT group_key, leads FROM players WHERE id = ?"),
+		  [&Out](const FSQLitePreparedStatement& Row) {
+			  Out.Key = GetText(Row, 0);
+			  Out.Leader = GetInt(Row, 1) != 0;
+		  },
+		  int64(UserId));
+	return Out;
+}
+
+bool FBbsStore::OfferSystem(int64_t SystemId, const std::string& GroupKey, int64_t ToUser)
+{
+	return Run(TEXT("UPDATE systems SET offered_to = IFNULL(?, ''), offered_player = ? WHERE id = ? AND id <> 1 AND closed_at = 0"), ToFString(GroupKey), int64(ToUser), int64(SystemId));
+}
+
+bool FBbsStore::CloseSystem(int64_t SystemId)
+{
+	++SystemsVersion;
+	bool bClosed = false;
+	Query(TEXT("UPDATE systems SET closed_at = ?, closed_key = IFNULL(group_key, ''), group_key = NULL, offered_to = '', offered_player = 0 WHERE id = ? AND id <> 1 AND closed_at = 0 RETURNING id"),
+		  [&bClosed](const FSQLitePreparedStatement&) { bClosed = true; }, Now(), int64(SystemId));
+	return bClosed;
+}
+
+bool FBbsStore::MoveSystem(int64_t SystemId, const std::string& GroupKey)
+{
+	const FString Key = ToFString(GroupKey);
+	const auto Target = SystemOfGroup(GroupKey);
+	FString OldKey;
+	Query(TEXT("SELECT IFNULL(group_key, closed_key) FROM systems WHERE id = ? AND id <> 1"), [&OldKey](const FSQLitePreparedStatement& Row) { Row.GetColumnValueByIndex(0, OldKey); }, int64(SystemId));
+	if (Key.IsEmpty() || OldKey.IsEmpty() || (Target && Target->Id == SystemId))
+	{
+		return false;
+	}
+	++SystemsVersion;
+	bool bOk = Db.Execute(TEXT("BEGIN IMMEDIATE"));
+	// What the old group wrote is the host's still, not a visitor's, or it would be the first to be dropped.
+	bOk = bOk && Run(TEXT("UPDATE messages SET counts_for = 'group:' || ? WHERE counts_for = 'group:' || ? AND board_id IN (SELECT id FROM boards WHERE system_id = ?)"), Key, OldKey, int64(SystemId));
+	// The rights were for the old group's members, and the offer has been taken.
+	bOk = bOk && (OldKey == Key || Run(TEXT("DELETE FROM rights WHERE system_id = ?"), int64(SystemId)));
+	if (!Target)
+	{
+		// Another may have taken the name while it was closed.
+		bOk = bOk && Run(TEXT("UPDATE systems SET name = 'Board ' || id WHERE id = ? AND EXISTS(SELECT 1 FROM systems o WHERE o.id <> systems.id AND o.closed_at = 0 AND o.name = systems.name COLLATE NOCASE)"), int64(SystemId));
+		bOk = bOk && Run(TEXT("UPDATE systems SET group_key = ?, closed_at = 0, closed_key = '', offered_to = '', offered_player = 0 WHERE id = ?"), Key, int64(SystemId));
+		NoteLeader(SystemId);
+	}
+	else
+	{
+		// Both probably have a General. Say whose the new one was.
+		bOk = bOk && Run(TEXT("UPDATE boards SET name = substr(name, 1, 13) || ' (' || substr((SELECT name FROM systems WHERE id = ?1), 1, 10) || ')' WHERE system_id = ?1 AND position >= 0 "
+							  "AND EXISTS(SELECT 1 FROM boards o WHERE o.system_id = ?2 AND o.position >= 0 AND o.name = boards.name COLLATE NOCASE)"), int64(SystemId), int64(Target->Id));
+		// After the boards that are there already.
+		const int64 Last = Count(TEXT("SELECT IFNULL(MAX(position), 0) + 1 FROM boards WHERE system_id = ?"), Target->Id);
+		bOk = bOk && Run(TEXT("DELETE FROM carries WHERE system_id = ? OR (system_id = ? AND board_id IN (SELECT id FROM boards WHERE system_id = ?))"), int64(SystemId), int64(Target->Id), int64(SystemId));
+		bOk = bOk && Run(TEXT("UPDATE boards SET system_id = ?, position = position + ? WHERE system_id = ?"), int64(Target->Id), Last, int64(SystemId));
+		bOk = bOk && Run(TEXT("DELETE FROM rights WHERE system_id = ?"), int64(SystemId));
+		bOk = bOk && Run(TEXT("DELETE FROM systems WHERE id = ?"), int64(SystemId));
+	}
+	return Db.Execute(bOk ? TEXT("COMMIT") : TEXT("ROLLBACK")) && bOk;
+}
+
+void FBbsStore::DeleteOldSystems()
+{
+	TArray<int64> Old;
+	Query(TEXT("SELECT id FROM systems WHERE closed_at > 0 AND closed_at < ?"), [&Old](const FSQLitePreparedStatement& Row) { Old.Add(GetInt(Row, 0)); }, Now() - int64(bbs::kReopenDays) * 86400);
+	for (const int64 Id : Old)
+	{
+		DeleteSystem(Id);
+	}
+}
+
+bool FBbsStore::CopyTo(const FString& File)
+{
+	// A consistent copy without the free space, made by SQLite itself.
+	return Run(TEXT("VACUUM INTO ?"), File);
 }

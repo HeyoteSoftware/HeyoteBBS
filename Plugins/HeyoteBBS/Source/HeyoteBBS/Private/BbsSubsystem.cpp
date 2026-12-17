@@ -2,6 +2,7 @@
 
 #include "BbsSubsystem.h"
 
+#include "BbsBackup.h"
 #include "BbsIdentity.h"
 #include "BbsPlayerComponent.h"
 #include "BbsSettings.h"
@@ -16,6 +17,7 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
+#include "TimerManager.h"
 
 DEFINE_LOG_CATEGORY(LogHeyoteBBS);
 IMPLEMENT_MODULE(FDefaultModuleImpl, HeyoteBBS);
@@ -35,6 +37,142 @@ static FAutoConsoleCommandWithWorldAndArgs GDeleteGroupBoard(
 		const bool bDone = Bbs && Args.Num() == 1 && Bbs->DeleteGroupBoard(FCString::Atoi64(*Args[0].Replace(TEXT("@"), TEXT(""))));
 		UE_LOG(LogHeyoteBBS, Display, TEXT("%s"), bDone ? TEXT("Board deleted.") : TEXT("No such board, or this isn't the server."));
 	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GSetLevel(
+	TEXT("Bbs.SetLevel"), TEXT("Makes a player part of the server's staff, or not: Bbs.SetLevel 12 sysop, moderator or player"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+		UBbsSubsystem* Bbs = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UBbsSubsystem>() : nullptr;
+		static const TCHAR* Names[] = {TEXT("player"), TEXT("moderator"), TEXT("sysop")};
+		int32 Level = INDEX_NONE;
+		for (int32 i = 0; Args.Num() == 2 && i < 3; ++i)
+		{
+			Level = Args[1] == Names[i] ? i : Level;
+		}
+		const bool bDone = Bbs && Level != INDEX_NONE && Bbs->SetLevel(FCString::Atoi64(*Args[0].Replace(TEXT("#"), TEXT(""))), Level);
+		UE_LOG(LogHeyoteBBS, Display, TEXT("%s"), bDone ? TEXT("Level changed.") : TEXT("Use a player's number, and sysop, moderator or player, on the server."));
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GBackup(
+	TEXT("Bbs.Backup"), TEXT("Copies the board's database to the Backups folder beside it"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
+		UBbsSubsystem* Bbs = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UBbsSubsystem>() : nullptr;
+		if (!Bbs || !Bbs->Backup())
+		{
+			UE_LOG(LogHeyoteBBS, Display, TEXT("No backup was made. Is this the server?"));
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GRestore(
+	TEXT("Bbs.Restore"), TEXT("Goes back to a backup of the board: Bbs.Restore <file name>. Without a name, it lists them."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+		UBbsSubsystem* Bbs = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UBbsSubsystem>() : nullptr;
+		FString Error = TEXT("This isn't the server.");
+		const bool bDone = Bbs && Bbs->RestoreBackup(Args.Num() == 1 ? Args[0] : FString(), Error);
+		UE_LOG(LogHeyoteBBS, Display, TEXT("%s"), bDone ? TEXT("Restored.") : *Error);
+	}));
+
+FString UBbsSubsystem::GetDatabasePath() const
+{
+	FString Path;
+	if (!FParse::Value(FCommandLine::Get(), TEXT("BbsDatabase="), Path))
+	{
+		Path = FPaths::ProjectSavedDir() / TEXT("HeyoteBBS") / FPaths::MakeValidFileName(GetDefault<UBbsSettings>()->DatabaseName) + TEXT(".sqlite");
+	}
+	return FPaths::ConvertRelativePathToFull(Path);
+}
+
+bool UBbsSubsystem::Backup()
+{
+	FBbsStore* Db = GetStore();
+	return Db && !BbsBackup::Make(*Db, GetDatabasePath(), TEXT("manual"), 3).IsEmpty();
+}
+
+FString UBbsSubsystem::GetLastBackup() const
+{
+	const TOptional<FDateTime> Last = BbsBackup::Newest(GetDatabasePath());
+	return Last ? Last->ToString(TEXT("%Y-%m-%d %H:%M")) : FString(TEXT("never"));
+}
+
+void UBbsSubsystem::DoDailyWork()
+{
+	const int32 Keep = GetDefault<UBbsSettings>()->BackupsToKeep;
+	if (Store && Keep > 0 && BbsBackup::IsDue(GetDatabasePath()))
+	{
+		BbsBackup::Make(*Store, GetDatabasePath(), TEXT("daily"), Keep);
+	}
+	if (Store)
+	{
+		// After the backup, so that they are in it.
+		Store->DeleteOldSystems();
+	}
+}
+
+bool UBbsSubsystem::RestoreBackup(const FString& Name, FString& OutError)
+{
+	const UWorld* World = GetGameInstance()->GetWorld();
+	if (!World || World->GetNetMode() == NM_Client)
+	{
+		OutError = TEXT("This isn't the server.");
+		return false;
+	}
+	const FString Path = GetDatabasePath();
+	const TArray<FString> Names = BbsBackup::List(Path);
+	if (!Names.Contains(Name))
+	{
+		OutError = Names.IsEmpty() ? FString(TEXT("There are no backups.")) : TEXT("Type Bbs.Restore and one of these: ") + FString::Join(Names, TEXT(", "));
+		return false;
+	}
+	// The board may be closed because the database is damaged. Then there is nothing to back up.
+	if (Store && BbsBackup::Make(*Store, Path, TEXT("restore"), 3).IsEmpty())
+	{
+		OutError = TEXT("Unable to back up what is there now, so nothing was changed.");
+		return false;
+	}
+	for (const TWeakObjectPtr<UBbsPlayerComponent>& Player : Players)
+	{
+		if (Player.IsValid())
+		{
+			Player->CloseDevice();
+		}
+	}
+	// Devices ask for it again, which opens whatever is there by then.
+	Store.Reset();
+	bOpenFailed = false;
+	const bool bOk = BbsBackup::Restore(Path, Name, OutError);
+	if (!GetStore())
+	{
+		OutError = TEXT("The board is closed. See the server's log.");
+		return false;
+	}
+	if (bOk)
+	{
+		Store->AddLog("Server console", "restored the backup " + std::string(TCHAR_TO_UTF8(*Name)));
+	}
+	return bOk;
+}
+
+bool UBbsSubsystem::SetLevel(int64 PlayerNumber, int32 Level)
+{
+	FBbsStore* Db = GetStore();
+	if (!Db || !Db->SetLevel(PlayerNumber, Level))
+	{
+		return false;
+	}
+	Db->AddLog("Server console", "set the level of #" + std::to_string(PlayerNumber) + " to " + std::to_string(Level));
+	return true;
+}
+
+FString UBbsSubsystem::GetBanNotice(int64 PlayerNumber)
+{
+	FBbsStore* Db = GetStore();
+	const int64 Until = Db ? Db->GetStanding(PlayerNumber).BannedUntil : 0;
+	if (Until == 0)
+	{
+		return FString();
+	}
+	return Until >= bbs::kForever ? FString(TEXT("You are banned from the board."))
+								  : TEXT("You are banned from the board until ") + FDateTime::FromUnixTimestamp(Until).ToString(TEXT("%Y-%m-%d %H:%M")) + TEXT(" UTC.");
+}
 
 bool UBbsSubsystem::DeleteGroupBoard(int64 Number)
 {
@@ -72,14 +210,11 @@ FBbsStore* UBbsSubsystem::GetStore()
 		return Store.Get();
 	}
 	const UBbsSettings& Settings = *GetDefault<UBbsSettings>();
-	FString Path;
-	if (!FParse::Value(FCommandLine::Get(), TEXT("BbsDatabase="), Path))
-	{
-		Path = FPaths::ProjectSavedDir() / TEXT("HeyoteBBS") / FPaths::MakeValidFileName(Settings.DatabaseName) + TEXT(".sqlite");
-	}
+	const FString Path = GetDatabasePath();
 	TSharedPtr<FBbsStore> New = MakeShared<FBbsStore>();
 	FString Error;
-	if (!New->Open(FPaths::ConvertRelativePathToFull(Path), Settings.SystemName, Settings.Boards, Settings.MaxMessagesPerBoard, Settings.MaxMailPerPlayer, Error))
+	const FBbsLimits Limits{Settings.MaxMessagesPerBoard, Settings.MaxMailPerPlayer, Settings.MaxMessagesPerGroup, Settings.MaxMessagesOnServer, Settings.MaxVisitorShare, Settings.MaxReportsPerHour};
+	if (!New->Open(Path, Settings.SystemName, Settings.Boards, Limits, Error))
 	{
 		// Say so once, not every time a player tries.
 		bOpenFailed = true;
@@ -88,6 +223,13 @@ FBbsStore* UBbsSubsystem::GetStore()
 	}
 	Store = MoveTemp(New);
 	UE_LOG(LogHeyoteBBS, Display, TEXT("The board is open: %s"), *Path);
+	const FString LimitsFile = UBbsSettings::GetLimitsFile();
+	if (const int32 Added = Settings.WriteMissingLimits(LimitsFile); Added != 0)
+	{
+		UE_LOG(LogHeyoteBBS, Display, TEXT("%s: %s"), Added > 0 ? TEXT("Added the limits that were missing") : TEXT("Unable to add the missing limits"), *FPaths::ConvertRelativePathToFull(LimitsFile));
+	}
+	DoDailyWork();
+	GetGameInstance()->GetTimerManager().SetTimer(DailyTimer, this, &UBbsSubsystem::DoDailyWork, 600.f, true);
 	if (Settings.PlayerId == EBbsPlayerId::CharacterName)
 	{
 		UE_LOG(LogHeyoteBBS, Warning, TEXT("%s"), *Settings.PrivacyWarning);
@@ -119,11 +261,17 @@ bool UBbsSubsystem::Login(const APlayerController* Player, const FString& Proof,
 		return false;
 	}
 	Out.Name = Claims.CharacterName.IsEmpty() ? FString(TEXT("Player")) : Claims.CharacterName;
-	Out.PlayerNumber = Db->Login(Identity, Out.Name);
-	Out.bModerator = Settings.Moderators.Contains(Identity);
+	// Whoever hosts the game on their own computer runs the board too. Only they are local to the server.
+	const bool bSysop = Player->IsLocalController() || Settings.Sysops.Contains(Identity);
+	Out.PlayerNumber = Db->Login(Identity, Out.Name, bSysop ? bbs::level::Sysop : Settings.Moderators.Contains(Identity) ? bbs::level::Moderator : bbs::level::Player);
 	if (Out.PlayerNumber == 0)
 	{
 		OutError = TEXT("Out of order.");
+		return false;
+	}
+	OutError = GetBanNotice(Out.PlayerNumber);
+	if (!OutError.IsEmpty())
+	{
 		return false;
 	}
 	UE_LOG(LogHeyoteBBS, Log, TEXT("%s #%lld logged in as %s"), *Out.Name, Out.PlayerNumber, *Identity);

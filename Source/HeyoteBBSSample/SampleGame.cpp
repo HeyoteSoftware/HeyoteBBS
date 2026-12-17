@@ -21,6 +21,7 @@
 #include "Modules/ModuleManager.h"
 #include "UObject/ConstructorHelpers.h"
 #include "UnrealClient.h"
+#include "Misc/FileHelper.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogBbsSample, Log, All);
 IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, HeyoteBBSSample, "HeyoteBBSSample");
@@ -219,20 +220,24 @@ void ASamplePlayerController::RunScript(float DeltaTime)
 	{
 		bDone = StepTime >= FCString::Atof(*Argument);
 	}
-	else if (Step == TEXT("walk"))
+	else if (Step == TEXT("walk") || Step == TEXT("behind"))
 	{
-		// To the device with this name, then look at it.
+		// To the front or the back of the device with this name, then look at it.
 		bDone = false;
+		const bool bBehind = Step == TEXT("behind");
 		for (TActorIterator<ABbsDevice> It(GetWorld()); It; ++It)
 		{
 			if (It->DeviceName == Argument)
 			{
-				const FVector To = It->GetActorLocation() - GetPawn()->GetActorLocation();
+				// A tablet that lies flat has no front to stand at.
+				const bool bStands = It->GetActorForwardVector().Size2D() > 0.5f;
+				const FVector Goal = It->GetScreenLocation() + It->GetActorForwardVector() * (!bStands ? 0.f : bBehind ? -130.f : 110.f);
+				const FVector To = Goal - GetPawn()->GetActorLocation();
 				FVector Eye;
 				FRotator Look;
 				GetPlayerViewPoint(Eye, Look);
-				SetControlRotation((It->GetActorLocation() - Eye).Rotation());
-				bDone = To.Size2D() < 170.f;
+				SetControlRotation((It->GetScreenLocation() - Eye).Rotation());
+				bDone = To.Size2D() < (bStands ? 40.f : 150.f);
 				if (!bDone)
 				{
 					// Steps aside when something is in the way: one way, then further the other way, and so on.
@@ -275,6 +280,12 @@ void ASamplePlayerController::RunScript(float DeltaTime)
 	{
 		// The number after the 0xE0 in bbs::key: 1 is Enter, 3 is Escape, 13 is Send.
 		Bbs->TypeKey(static_cast<uint16>(0xE000 + FCString::Atoi(*Argument)));
+	}
+	else if (Step == TEXT("paste"))
+	{
+		FString Text;
+		FFileHelper::LoadFileToString(Text, *Argument);
+		Bbs->PasteText(Text);
 	}
 	else if (Step == TEXT("expect"))
 	{
@@ -338,6 +349,7 @@ void ASampleHUD::DrawHUD()
 		GetTextSize(Text, Width, Height, Font, 1.4f);
 		DrawText(Text, Color, (Canvas->SizeX - Width) / 2.f, Canvas->SizeY * Y, Font, 1.4f);
 	};
+	Center(TEXT("W A S D: Move   E: Use   T: Tablet   G: Drop it   Alt+F4: Quit"), 0.95f, FLinearColor(0.6f, 0.6f, 0.6f));
 	DrawRect(FLinearColor::White, Canvas->SizeX / 2.f - 1.f, Canvas->SizeY / 2.f - 1.f, 3.f, 3.f);
 	if (const ABbsDevice* Device = Player->Bbs->FindDevice())
 	{

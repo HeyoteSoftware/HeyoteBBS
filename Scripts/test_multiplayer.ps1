@@ -15,6 +15,7 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force -Confirm:$false }
 New-Item -ItemType Directory -Force $out | Out-Null
 $started = @()
 $failed = $false
+$finished = $false
 
 function Start-Game([string]$Name, [string]$Arguments) {
     $all = "`"$project`" $Arguments -unattended -nosplash -nosound -nopause -log `"-abslog=$out\$Name.log`""
@@ -29,7 +30,7 @@ function Start-Server([string]$Name, [string]$Extra = '') {
     $p = Start-Game $Name "/Game/Maps/Station -server -nullrhi -port=$port `"-BbsDatabase=$out\board.sqlite`" $Extra"
     for ($i = 0; $i -lt 120; $i++) {
         Start-Sleep 1
-        if ((Test-Path "$out\$Name.log") -and (Select-String -Path "$out\$Name.log" -Pattern 'listening on port' -Quiet)) { return $p }
+        if ((Test-Path "$out\$Name.log") -and (Select-String -Path "$out\$Name.log" -Pattern 'IpNetDriver listening on port' -Quiet)) { return $p }
     }
     throw "The server didn't start. See $out\$Name.log"
 }
@@ -42,15 +43,15 @@ function Start-Player([string]$Name, [string]$Character, [string]$Key, [string]$
 function Wait-Player($Process, [string]$Name) {
     if (-not $Process.WaitForExit(280000)) { $Process.Kill() }
     $log = "$out\$Name.log"
-    $ok = (Select-String -Path $log -Pattern 'SCRIPT finished' -Quiet) -and -not (Select-String -Path $log -Pattern 'SCRIPT FAILED|Fatal error:' -CaseSensitive -Quiet)
+    $ok = (Select-String -Path $log -Pattern 'SCRIPT finished' -Quiet) -and -not (Select-String -Path $log -Pattern 'SCRIPT FAILED|Fatal error:|NetworkFailure: ' -CaseSensitive -Quiet)
     "{0,-22} {1}" -f $Name, $(if ($ok) { 'passed' } else { 'FAILED' })
     if (-not $ok) {
         $script:failed = $true
-        Select-String -Path $log -Pattern 'SCRIPT FAILED|Fatal error:' -CaseSensitive -Context 0, 26 | Select-Object -Last 2 | ForEach-Object { "$_" }
+        Select-String -Path $log -Pattern 'SCRIPT FAILED|Fatal error:|NetworkFailure: ' -CaseSensitive -Context 0, 26 | Select-Object -Last 2 | ForEach-Object { "$_" }
     }
 }
 
-function Shot([string]$Name) { if ($Pictures) { "wait 2;shot $out\$Name.png;wait 1;" } else { '' } }
+function Shot([string]$Name) { if ($Pictures) { "wait 5;shot $out\$Name.png;wait 1;" } else { '' } }
 
 try {
     $server = Start-Server 'server1'
@@ -79,24 +80,88 @@ try {
     # Eli of the Foxes starts one too, carries the Wolves' board, and reads and answers it from home.
     $server = Start-Server 'server4'
     $dana = Start-Player 'dana' 'Dana' 'dana' ('wait 1;walk Wolves terminal;use;expect Station Net;type r;key 1;key 1;expect for members only;' +
-        "key 5;key 1;expect may read;key 11;type s;expect can carry it now;screen;$(Shot 'run_board')type qn;key 5;key 1;expect Connected to Wolves;" +
+        "key 5;key 1;expect may read;key 11;type s;expect can carry it now;screen;$(Shot 'run_board')type qn;key 5;key 1;expect CONNECT 1200 - Wolves @;" +
         "$(Shot 'connected')type b;key 1;type pHunt;key 1;type Who is in?;key 13;expect Posted;type qqq;closed;wait 25;" +
         'use;expect Wolves @;type b;expect 1 new;key 1;type n;expect The Foxes are;screen;type qqq;type q;closed;quit') -Tribe 'Wolves'
     $eli = Start-Player 'eli' 'Eli' 'eli' ('wait 12;walk Foxes terminal;use;expect Station Net;type r;key 1;key 1;expect for members only;key 5;key 5;key 5;key 1;' +
-        "expect from Wolves;key 5;key 1;expect [x];screen;$(Shot 'carry')type qqn;screen;$(Shot 'network')key 11;key 1;expect Connected to Foxes;type b;expect Network board from Wolves;" +
+        "expect from Wolves;key 5;key 1;expect [x];screen;$(Shot 'carry')type qqn;screen;$(Shot 'network')key 11;key 1;expect CONNECT 1200 - Foxes @;type b;expect Network board from Wolves;" +
         'key 11;key 1;type n;expect Who is in;type r;type The Foxes are.;key 13;expect Posted;type qqq;closed;quit') -Tribe 'Foxes'
     Wait-Player $dana 'dana'
     Wait-Player $eli 'eli'
+    # Each tribe's terminal has its own sign and color, and says where it connects.
+    Wait-Player (Start-Player 'tourist' 'Finn' 'finn' ("wait 3;walk Wolves terminal;wait 1;$(Shot 'wolves_world')use;expect CONNECT 1200 - Wolves @;$(Shot 'wolves_menu')type q;closed;" +
+        "walk Foxes terminal;wait 1;$(Shot 'foxes_world')use;expect Foxes is for members only;screen;type q;closed;quit") -Tribe 'Loners') 'tourist'
+    $server.Kill(); $server.WaitForExit()
+
+    # A leader gives a member the right to run boards, while that member is watching.
+    $server = Start-Server 'server6'
+    $lead = Start-Player 'leader' 'Dana' 'dana' ('wait 1;walk Dock terminal;use;expect Station Net;wait 45;type r;key 5;key 5;key 5;key 5;key 1;expect Gus;' +
+        "key 11;key 1;expect What Gus;key 5;key 5;key 1;expect Given;screen;$(Shot 'rights')type qq;key 5;key 1;expect Trim;screen;$(Shot 'look')key 5;key 5;key 1;expect Idle screen of;" +
+        "type |14THE WOLVES;key 1;key 1;type |09Knock before you enter;key 19;expect READY;$(Shot 'idle_preview')key 13;expect The terminals show it;type qqq;closed;walk Wolves terminal;wait 2;$(Shot 'idle_world')quit") -Tribe 'Wolves'
+    for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\leader.log") -and (Select-String -Path "$out\leader.log" -Pattern 'SCRIPT saw' -Quiet)); $i++) { Start-Sleep 1 }
+    $gus = Start-Player 'member' 'Gus' 'gus' ('wait 1;walk Lounge terminal;use;expect Station Net;expect Run the Wolves;type r;key 5;key 5;key 1;type Raids;key 1;expect Added;' +
+        'key 4;key 4;key 4;key 4;key 4;key 4;key 1;expect have the right;screen;type qq;closed;quit') -Tribe 'Wolves'
+    Wait-Player $lead 'leader'
+    Wait-Player $gus 'member'
+    $server.Kill(); $server.WaitForExit()
+
+    # A picture prepared outside is pasted in, and another player sees it in color. Then a long text.
+    $server = Start-Server 'server7'
+    Wait-Player (Start-Player 'artist' 'Alex' 'alex' ("wait 1;walk Dock terminal;use;expect Station Net;type b;key 1;type pWelcome;key 1;paste $root\Art\Ansi\welcome.ans;expect Pasted;$(Shot 'editor')" +
+        "key 19;expect How it will look;screen;$(Shot 'preview')key 13;expect Posted;wait 6;type pLong;key 1;paste $root\README.md;expect Only part of it fit;key 13;expect Posted;type qqq;closed;quit")) 'artist'
+    Wait-Player (Start-Player 'viewer' 'Blake' 'blake' "wait 1;walk Lounge terminal;use;expect Station Net;type b;key 1;key 5;key 1;expect Message boards and mail;screen;$(Shot 'ansi')type qqqq;closed;quit") 'viewer'
+    $server.Kill(); $server.WaitForExit()
+
+    # A player posts something, another reports it, and the sysop deletes it and bans the author while they are logged on.
+    # The server's console makes Alex, who is the first player, the sysop.
+    $server = Start-Server 'server8' '"-ExecCmds=Bbs.SetLevel 1 sysop"'
+    $troll = Start-Player 'troll' 'Casey' 'casey' ('wait 1;walk Lounge terminal;use;expect Station Net;type b;key 1;type pCheap gold;key 1;type Visit my site;key 13;expect Posted;' +
+        'wait 100;expect You are banned;closed;wait 6;use;wait 3;closed;quit')
+    for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\troll.log") -and (Select-String -Path "$out\troll.log" -Pattern 'SCRIPT saw: Posted' -Quiet)); $i++) { Start-Sleep 1 }
+    $sysop = Start-Player 'sysop' 'Alex' 'alex' ("wait 1;walk Dock terminal;use;expect Station Net;expect Sysop menu;expect player has reported;type s;expect 1 to settle;$(Shot 'sysop_menu')" +
+        "key 1;key 1;expect Reported by Blake;screen;$(Shot 'report')type dd;expect Deleted;type q;key 5;key 1;type fcasey;key 1;key 1;expect Mute for an hour;key 5;key 5;key 5;key 5;key 5;key 1;" +
+        "expect again: Ban for a day;key 1;expect Banned until;screen;$(Shot 'ban')type qq;key 5;key 1;expect Ban for a day;screen;$(Shot 'staff_log')type qqq;closed;quit")
+    for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\sysop.log") -and (Select-String -Path "$out\sysop.log" -Pattern 'SCRIPT saw: Sysop' -Quiet)); $i++) { Start-Sleep 1 }
+    $reporter = Start-Player 'reporter' 'Blake' 'blake' 'wait 1;walk Window terminal;use;expect Station Net;type b;key 1;key 1;expect Visit my site;type !;expect again to report;type !;expect Thank you;screen;type qqqq;closed;quit'
+    Wait-Player $reporter 'reporter'
+    Wait-Player $sysop 'sysop'
+    Wait-Player $troll 'troll'
+    $server.Kill(); $server.WaitForExit()
+
+    # Dana offers the Wolves' board to Eli of the Foxes, who takes it over. Then Eli closes the lot and opens it again.
+    $server = Start-Server 'server9'
+    $giver = Start-Player 'giver' 'Dana' 'dana' ('wait 1;walk Dock terminal;use;expect Station Net;type r;key 5;key 5;key 5;key 5;key 5;key 5;key 1;expect Offer it to a leader;' +
+        "key 1;type Eli;key 1;expect Offered;screen;$(Shot 'offer')wait 1;type qqq;closed;quit") -Tribe 'Wolves'
+    Wait-Player $giver 'giver'
+    Wait-Player (Start-Player 'taker' 'Eli' 'eli' ('wait 1;walk Lounge terminal;use;expect Station Net;expect 1 new;type r;expect 1 offered;key 5;key 5;key 5;key 5;key 5;key 5;key 1;expect Take over;' +
+        "key 5;key 5;$(Shot 'takeover')key 1;expect again;key 1;expect on yours now;screen;key 5;key 5;key 5;key 5;key 5;key 5;key 1;key 5;key 1;key 1;expect reopen it for;$(Shot 'closed')" +
+        'key 5;key 1;key 1;expect open again;expect General (;expect Raids;type q;quit') -Tribe 'Foxes') 'taker'
+    $server.Kill(); $server.WaitForExit()
+
+    # The server goes back to the first backup, from before that and without Alex's long post.
+    $backup = (Get-ChildItem "$out\Backups\board-*-daily.sqlite" | Sort-Object Name | Select-Object -First 1).Name
+    $server = Start-Server 'server10' "`"-ExecCmds=Bbs.Restore $backup`""
+    Wait-Player (Start-Player 'restored' 'Finn' 'finn' 'wait 1;walk Lounge terminal;use;expect Station Net;type b;expect General;screen;type qq;closed;quit') 'restored'
+    $server.Kill(); $server.WaitForExit()
+    if (Select-String -Path "$out\server10.log" -Pattern 'LogHeyoteBBS: Display: Restored' -Quiet) { 'restore                passed' } else { 'restore                FAILED'; $failed = $true }
+
+    # The window terminal works from the front, but not through the glass.
+    $server = Start-Server 'server5'
+    Wait-Player (Start-Player 'behind' 'Finn' 'finn' "wait 1;behind Window terminal;wait 1;$(Shot 'window_back')use;wait 3;closed;quit") 'behind'
+    Wait-Player (Start-Player 'window' 'Finn' 'finn' ("wait 1;walk Window terminal;wait 1;$(Shot 'window_front')use;expect Station Net;$(if ($Pictures) { "wait 0.5;shot $out\baud.png;wait 1;" })type q;closed;" +
+        "walk Lounge terminal;wait 1;$(Shot 'desktop_world')walk Public kiosk;wait 1;$(Shot 'pedestal_world')quit")) 'window'
     $server.Kill(); $server.WaitForExit()
 
     # The testing mode, with its warning. The same name is now the same player, whatever the key.
     $server = Start-Server 'server3' '-ini:Game:[/Script/HeyoteBBS.BbsSettings]:PlayerId=CharacterName'
     Wait-Player (Start-Player 'testmode' 'Blake' 'impostor' "wait 1;walk Lounge terminal;use;expect NOT private;screen;$(Shot 'test_mode')type q;closed;quit") 'testmode'
     $server.Kill(); $server.WaitForExit()
+    $finished = $true
 }
 finally {
     # Only the programs this script started.
     foreach ($p in $started) { if (-not $p.HasExited) { $p.Kill() } }
 }
-if ($failed) { 'FAILED'; exit 1 }
+# An error above ends the tests early, and that is no pass.
+if ($failed -or -not $finished) { 'FAILED'; exit 1 }
 'ALL PASSED'

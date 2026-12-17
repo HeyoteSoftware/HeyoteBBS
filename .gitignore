@@ -7,3 +7,4 @@ Saved/
 *.slnx
 *.vcxproj*
 .vsconfig
+__pycache__/

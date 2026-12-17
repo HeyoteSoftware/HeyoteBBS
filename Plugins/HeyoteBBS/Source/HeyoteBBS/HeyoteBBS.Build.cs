@@ -12,6 +12,6 @@ public class HeyoteBBS : ModuleRules
 		// the game's server through Unreal's own replication, so the board can't reach the outside world.
 		// CoreOnline only defines the type of a player's ID.
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "DeveloperSettings" });
-		PrivateDependencyModuleNames.AddRange(new string[] { "CoreOnline", "InputCore", "Slate", "SlateCore", "SQLiteCore", "UMG" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "ApplicationCore", "CoreOnline", "InputCore", "Slate", "SlateCore", "SQLiteCore", "UMG" });
 	}
 }

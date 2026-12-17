@@ -4,9 +4,23 @@
 
 #include "Core/BbsCore.h"
 #include "CoreMinimal.h"
+#include "HAL/PlatformTime.h"
 #include "SQLiteDatabase.h"
 
 struct FBbsBoardSettings;
+
+/** How much is kept. 0 is no limit, except for the first two and the share. */
+struct FBbsLimits
+{
+	int32 PerBoard = 500;
+	int32 MailPerPlayer = 200;
+	int32 PerGroup = 1000;
+	int32 OnServer = 20000;
+	/** Of a group's boards, for all visitors together, in percent. */
+	int32 VisitorShare = 25;
+	/** By each account. 0 is no limit. */
+	int32 ReportsPerHour = 10;
+};
 
 /** The board's database. Only the server has one. */
 class FBbsStore final : public bbs::Store
@@ -14,14 +28,17 @@ class FBbsStore final : public bbs::Store
 public:
 	virtual ~FBbsStore() override;
 
-	bool Open(const FString& Path, const FString& SystemName, const TArray<FBbsBoardSettings>& Boards, int32 InMaxMessages, int32 InMaxMail, FString& OutError);
+	bool Open(const FString& Path, const FString& SystemName, const TArray<FBbsBoardSettings>& Boards, const FBbsLimits& InLimits, FString& OutError);
 	void Close();
 
 	/** A random ID that this database keeps for good. */
 	const FString& GetBoardId() const { return BoardId; }
 
-	/** Finds the player with this account, or adds them, and updates their name. 0 if it failed. */
-	int64 Login(const FString& Identity, const FString& Name);
+	/**
+	 * Finds the player with this account, or adds them, and updates their name. 0 if it failed.
+	 * FixedLevel is what the settings make them, one of bbs::level.
+	 */
+	int64 Login(const FString& Identity, const FString& Name, int32 FixedLevel = 0);
 
 	/** Deletes a player and everything they wrote or were sent. */
 	bool ForgetPlayer(int64 PlayerId);
@@ -38,22 +55,58 @@ public:
 	virtual int64_t AddBoard(int64_t SystemId, const std::string& Name) override;
 	virtual bool UpdateBoard(int64_t InBoardId, bool bShared, bool bReadOnly) override;
 	virtual bool DeleteBoard(int64_t InBoardId) override;
+	virtual void SetColors(int64_t SystemId, int Color, int Color2) override;
+	virtual void SetIdle(int64_t SystemId, const std::string& Text, int64_t ByUser) override;
+	/** Goes up whenever a group's board is added, changed or deleted. */
+	uint32 GetSystemsVersion() const { return SystemsVersion; }
 	virtual std::vector<bbs::Board> NetworkBoards(int64_t SystemId) override;
+	virtual void SetGroup(int64_t UserId, const bbs::Group& InGroup) override;
+	virtual std::vector<bbs::Member> Members(int64_t SystemId) override;
+	virtual int Rights(int64_t SystemId, int64_t UserId) override;
+	virtual void SetRights(int64_t SystemId, int64_t UserId, int InRights) override;
 	virtual void SetCarried(int64_t SystemId, int64_t InBoardId, bool bCarried) override;
 	virtual std::vector<bbs::Message> Messages(int64_t UserId, int64_t InBoardId) override;
 	virtual std::optional<bbs::Message> Read(int64_t UserId, int64_t MessageId) override;
-	virtual bool Post(int64_t UserId, int64_t InBoardId, const std::string& Subject, const std::string& Body) override;
+	virtual bool Post(int64_t UserId, int64_t InBoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey = {}) override;
+	virtual int RecentPosts(int64_t UserId, const std::string& GroupKey) override;
 	virtual bool DeleteMessage(int64_t MessageId) override;
+	virtual bool SetPinned(int64_t MessageId, bool bPinned) override;
 	virtual int UnreadMail(int64_t UserId) override;
 	virtual std::vector<bbs::Message> Mail(int64_t UserId) override;
 	virtual std::optional<bbs::Message> ReadMail(int64_t UserId, int64_t MailId) override;
 	virtual bool SendMail(int64_t FromId, int64_t ToId, const std::string& Subject, const std::string& Body) override;
 	virtual bool DeleteMail(int64_t UserId, int64_t MailId) override;
+	virtual bool SetSaved(int64_t UserId, int64_t MailId, bool bSaved) override;
 	virtual std::vector<bbs::User> FindUsers(const std::string& NameOrNumber) override;
 	virtual void SetBlocked(int64_t UserId, int64_t OtherId, bool bBlocked) override;
 	virtual bool IsBlocked(int64_t UserId, int64_t OtherId) override;
+	virtual bbs::Standing GetStanding(int64_t UserId) override;
+	virtual bool SetLevel(int64_t UserId, int Level) override;
+	virtual bool SetMuted(int64_t UserId, int64_t Seconds) override { return SetSanction(TEXT("muted_until"), UserId, Seconds); }
+	virtual bool SetBanned(int64_t UserId, int64_t Seconds) override { return SetSanction(TEXT("banned_until"), UserId, Seconds); }
+	virtual std::vector<bbs::PlayerInfo> Players(const std::string& Filter) override;
+	virtual int DeletePostsOf(int64_t UserId) override;
+	virtual bbs::ReportResult AddReport(int64_t UserId, const bbs::Report& Item) override;
+	virtual std::vector<bbs::Report> Reports() override;
+	virtual int ReportCount() override;
+	virtual bool CloseReport(int64_t ReportId) override;
+	virtual void AddLog(const std::string& Who, const std::string& What) override;
+	virtual std::vector<bbs::LogLine> StaffLog() override;
+	virtual bool RenameBoard(int64_t InBoardId, const std::string& Name) override;
+	virtual std::vector<bbs::GroupBoard> GroupBoards() override;
+	virtual bbs::Group GroupOf(int64_t UserId) override;
+	virtual bool OfferSystem(int64_t SystemId, const std::string& GroupKey, int64_t ToUser) override;
+	virtual bool CloseSystem(int64_t SystemId) override;
+	virtual bool MoveSystem(int64_t SystemId, const std::string& GroupKey) override;
+
+	/** Deletes the systems that were closed too long ago to be opened again. Daily, and when the board opens. */
+	void DeleteOldSystems();
+	/** Copies the whole database to a new file. */
+	bool CopyTo(const FString& File);
 
 private:
+	/** Not the same number in two stores, so that a device notices when a backup has been restored. */
+	uint32 SystemsVersion = FPlatformTime::Cycles();
 	using FRow = TFunctionRef<void(const FSQLitePreparedStatement&)>;
 
 	/** Runs SQL with its ? parameters set, and calls Row for each result. */
@@ -62,12 +115,21 @@ private:
 	template <typename... Ts>
 	bool Run(const TCHAR* Sql, const Ts&... Values);
 
+	bool SetSanction(const TCHAR* Column, int64 UserId, int64 Seconds);
+	void NoteLeader(int64 SystemId);
 	bool IsNameTaken(const FString& Name, int64 ExceptSystemId);
+	int64 Count(const TCHAR* Sql, int64 Id);
+	/** Makes room after a post, without dropping the post itself. Call it in a transaction. */
+	bool DropOldMessages(int64 InBoardId, int64 NewId, const FString& Poster);
+	/**
+	 * Drops one message from some of a system's boards, if there is one to drop. It comes from whoever has the
+	 * most there, so that posting a lot only ever pushes out your own.
+	 */
+	bool DropOne(const TCHAR* Boards, int64 Id, int64 SystemId, int64 NewId, const FString& Poster, bool& bOutDropped);
 	/** Deletes the boards that match a condition, and everything on them. Call it in a transaction. */
 	bool DeleteBoardsWhere(const TCHAR* Condition, int64 Id);
 
 	FSQLiteDatabase Db;
 	FString BoardId;
-	int32 MaxMessages = 500;
-	int32 MaxMail = 200;
+	FBbsLimits Limits;
 };

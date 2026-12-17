@@ -1,14 +1,20 @@
 // Copyright 2026 Heyote Software. Licensed under the Apache License, Version 2.0.
 
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "BbsBackup.h"
 #include "BbsIdentity.h"
 #include "BbsSettings.h"
 #include "BbsStore.h"
+#include "Core/BbsText.h"
 #include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
+#include "SBbsScreen.h"
 
 static constexpr EAutomationTestFlags Flags = EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter;
 
@@ -34,7 +40,8 @@ namespace
 			Store.Close();
 			IFileManager::Get().Delete(*Path);
 		}
-		bool Open(int32 MaxMessages = 500, int32 MaxMail = 200) { return Store.Open(Path, TEXT("Test"), Boards, MaxMessages, MaxMail, Error); }
+		bool Open(int32 MaxMessages = 500, int32 MaxMail = 200) { return Open(FBbsLimits{MaxMessages, MaxMail}); }
+		bool Open(const FBbsLimits& Limits) { return Store.Open(Path, TEXT("Test"), Boards, Limits, Error); }
 	};
 
 	bbs::Host MakeHost()
@@ -46,6 +53,10 @@ namespace
 		Host.FormatTime = [](int64_t) { return std::string("now"); };
 		Host.WriteRefusal = [] { return std::string(); };
 		Host.Written = [](int64_t, int64_t) {};
+		Host.Reported = [] {};
+		Host.GroupExists = [](const std::string&) { return true; };
+		Host.Backup = [] { return true; };
+		Host.LastBackup = [] { return std::string("never"); };
 		return Host;
 	}
 
@@ -224,12 +235,647 @@ bool FBbsSessionTest::RunTest(const FString&)
 	const char32_t Keys[] = {U'b', U'm', U'o', U'n', U'p', U'r', U'w', U'd', U'h', U's', U'#', U'1', U'\x4E2D', 0xD800, 0, 7};
 	for (int32 i = 0; i < 20000; ++i)
 	{
-		D->Key(Random.RandRange(0, 1) ? Keys[Random.RandRange(0, 15)] : static_cast<char32_t>(0xE001 + Random.RandRange(0, 12)));
+		D->Key(Random.RandRange(0, 1) ? Keys[Random.RandRange(0, 15)] : static_cast<char32_t>(0xE001 + Random.RandRange(0, 23)));
+		if (Random.RandRange(0, 9) == 0)
+		{
+			D->Key(static_cast<char32_t>(Random.RandRange(1, 27)));
+		}
+		if (Random.RandRange(0, 99) == 0)
+		{
+			D->Paste(Random.RandRange(0, 1) ? "\x1b[5;99H\x1b[1;31;44mX\x1b[999B\x1b[\x1b[38;5m|" : "Some |12words\r\n\tand more");
+		}
 		if (D->Closed())
 		{
 			D.emplace(T.Store, MakeLeader(), Alex, bbs::Device{"Tiny", Random.RandRange(1, 140), Random.RandRange(1, 70)});
 		}
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsKeepTest, "HeyoteBBS.Keep", Flags)
+bool FBbsKeepTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open(3, 3)))
+	{
+		return false;
+	}
+	const bbs::User Alex{T.Store.Login(TEXT("a"), TEXT("Alex")), "Alex"};
+	const bbs::User Blake{T.Store.Login(TEXT("b"), TEXT("Blake")), "Blake"};
+	const int64 General = T.Store.Boards(Alex.Id)[0].Id;
+	const auto Subjects = [](const std::vector<bbs::Message>& List) {
+		FString Out;
+		for (const bbs::Message& M : List)
+		{
+			Out += UTF8_TO_TCHAR(M.Subject.c_str());
+		}
+		return Out;
+	};
+	const auto Post = [&](const char* Subject) { T.Store.Post(Alex.Id, General, Subject, "Text"); };
+	const auto Mail = [&](const char* Subject) { T.Store.SendMail(Alex.Id, Blake.Id, Subject, "Text"); };
+
+	Post("1"), Post("2"), Post("3");
+	const auto First = T.Store.Messages(Alex.Id, General);
+	T.Store.SetPinned(First[2].Id, true);
+	TestEqual("Pinned is on top", Subjects(T.Store.Messages(Alex.Id, General)), FString(TEXT("132")));
+	Post("4"), Post("5");
+	TestEqual("Pinned doesn't age out", Subjects(T.Store.Messages(Alex.Id, General)), FString(TEXT("154")));
+	for (const bbs::Message& M : T.Store.Messages(Alex.Id, General))
+	{
+		T.Store.SetPinned(M.Id, true);
+	}
+	Post("6");
+	TestEqual("Unless there is nothing else", Subjects(T.Store.Messages(Alex.Id, General)), FString(TEXT("546")));
+	Post("7");
+	TestEqual("Then the rest are safe again", Subjects(T.Store.Messages(Alex.Id, General)), FString(TEXT("547")));
+
+	Mail("1"), Mail("2"), Mail("3");
+	const int64 Oldest = T.Store.Mail(Blake.Id)[2].Id;
+	T.Store.SetSaved(Alex.Id, Oldest, true);
+	TestFalse("Only its reader can save it", T.Store.Mail(Blake.Id)[2].Kept);
+	T.Store.SetSaved(Blake.Id, Oldest, true);
+	Mail("4"), Mail("5");
+	TestEqual("Saved mail doesn't age out", Subjects(T.Store.Mail(Blake.Id)), FString(TEXT("541")));
+	for (const bbs::Message& M : T.Store.Mail(Blake.Id))
+	{
+		T.Store.SetSaved(Blake.Id, M.Id, true);
+	}
+	Mail("6"), Mail("7"), Mail("8");
+	TestEqual("A flood of mail costs one saved message at most", Subjects(T.Store.Mail(Blake.Id)), FString(TEXT("854")));
+
+	// On the screen.
+	const bbs::Device Terminal{"Terminal"};
+	bbs::Session Player(T.Store, MakeHost(), Alex, Terminal);
+	Type(Player, "b\n\nk");
+	TestTrue("Players can't pin, even their own", Shows(Player, "Only moderators can pin") && !Shows(Player, "K:Pin"));
+	const bbs::User Boss{T.Store.Login(TEXT("boss"), TEXT("Boss"), bbs::level::Moderator), "Boss"};
+	bbs::Session Moderator(T.Store, MakeHost(), Boss, Terminal);
+	Type(Moderator, "b\n");
+	Moderator.Key(bbs::key::End);
+	Type(Moderator, "\nk");
+	TestTrue("Moderators can", Shows(Moderator, "Pinned to the top") && T.Store.Messages(Alex.Id, General)[0].Subject == "7");
+	Type(Moderator, "k");
+	TestTrue("And undo it", Shows(Moderator, "No longer pinned"));
+	bbs::Session Reader(T.Store, MakeHost(), Blake, Terminal);
+	Type(Reader, "m\nk");
+	TestTrue("Anyone can save their mail", Shows(Reader, "Saved.") && T.Store.Mail(Blake.Id)[0].Kept);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsConfigTest, "HeyoteBBS.Config", Flags)
+bool FBbsConfigTest::RunTest(const FString&)
+{
+	const FString File = FPaths::ProjectSavedDir() / TEXT("HeyoteBBSTest") / TEXT("Limits.ini");
+	IFileManager::Get().Delete(*File);
+	UBbsSettings* Settings = NewObject<UBbsSettings>();
+	Settings->MaxMailPerPlayer = 77;
+	const auto Read = [&File] {
+		FString Text;
+		FFileHelper::LoadFileToString(Text, *File);
+		return Text;
+	};
+	TestEqual("All are written to a new file", Settings->WriteMissingLimits(File), 12);
+	TestTrue("With what they are", Read().Contains(TEXT("[/Script/HeyoteBBS.BbsSettings]")) && Read().Contains(TEXT("MaxMailPerPlayer=77")) && Read().Contains(TEXT("MaxReportsPerHour=10")));
+	const FString Before = Read();
+	TestEqual("Not twice", Settings->WriteMissingLimits(File), 0);
+	TestEqual("Nothing changed", Read(), Before);
+
+	const FString Mine = TEXT("; Mine\n[/Script/HeyoteBBS.BbsSettings]\nSystemName=Caf\u00e9\nmaxmailperplayer = 5\n;MaxMessageLength=1\n\n[Other]\nMaxMessagesPerBoard=3\n");
+	FFileHelper::SaveStringToFile(Mine, *File, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	TestEqual("Only what is missing", Settings->WriteMissingLimits(File), 11);
+	const FString After = Read();
+	TestTrue("What was there stays", After.StartsWith(TEXT("; Mine\n[/Script/HeyoteBBS.BbsSettings]\nSystemName=Caf\u00e9\nmaxmailperplayer = 5\n;MaxMessageLength=1\n; ")) && After.EndsWith(TEXT("\n\n[Other]\nMaxMessagesPerBoard=3\n")));
+	// As Unreal reads it.
+	FConfigFile Config;
+	Config.Read(File);
+	int32 Number = 0;
+	TestTrue("Unreal reads them", Config.GetInt(TEXT("/Script/HeyoteBBS.BbsSettings"), TEXT("MaxMessagesPerBoard"), Number) && Number == Settings->MaxMessagesPerBoard);
+	TestTrue("And what was there", Config.GetInt(TEXT("/Script/HeyoteBBS.BbsSettings"), TEXT("MaxMailPerPlayer"), Number) && Number == 5);
+
+	Settings->MaxMessageLength = -1;
+	Settings->MaxMessagesPerBoard = 0;
+	Settings->MaxVisitorShare = 900;
+	Settings->SecondsBetweenMessages = -5.f;
+	Settings->PostReloadConfig(nullptr);
+	TestTrue("Nothing that can't work", Settings->MaxMessageLength == 100 && Settings->MaxMessagesPerBoard == 1 && Settings->MaxVisitorShare == 100 && Settings->SecondsBetweenMessages == 0.f);
+	IFileManager::Get().Delete(*File);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsLimitsTest, "HeyoteBBS.Limits", Flags)
+bool FBbsLimitsTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	// 8 to a board, 10 to a group, 20 on the server, and 25% of a group's boards for visitors. 5 mails.
+	if (!TestTrue("Opens", T.Open(FBbsLimits{8, 5, 10, 20, 25})))
+	{
+		return false;
+	}
+	const int64 Wolf = T.Store.Login(TEXT("a"), TEXT("Wolf"));
+	const int64 Fox = T.Store.Login(TEXT("b"), TEXT("Fox"));
+	const int64 Loner = T.Store.Login(TEXT("c"), TEXT("Loner"));
+	const int64 General = T.Store.Boards(Wolf)[0].Id;
+	const auto CountBy = [&](int64 BoardId, int64 Author) {
+		int32 Out = 0;
+		for (const bbs::Message& M : T.Store.Messages(Wolf, BoardId))
+		{
+			Out += M.AuthorId == Author;
+		}
+		return Out;
+	};
+	const auto Post = [&](int64 Who, int64 BoardId, const char* Key, int32 Times) {
+		for (int32 i = 0; i < Times; ++i)
+		{
+			TestTrue("Posts", T.Store.Post(Who, BoardId, "Hi", "Text", Key));
+		}
+	};
+
+	// The server's own board.
+	Post(Fox, General, "f", 2);
+	Post(Loner, General, "", 1);
+	Post(Wolf, General, "w", 50);
+	TestEqual("A flood doesn't push out the Foxes", CountBy(General, Fox), 2);
+	TestEqual("Or someone with no group", CountBy(General, Loner), 1);
+	TestEqual("But can use what is free", CountBy(General, Wolf), 5);
+	Post(Fox, General, "f", 3);
+	TestTrue("Until others need it", CountBy(General, Fox) == 3 && CountBy(General, Wolf) == 4);
+	TestTrue("Posts are counted, even those that were dropped", T.Store.RecentPosts(Wolf, "w") == 50 && T.Store.RecentPosts(Fox, "f") == 5);
+
+	for (const TCHAR* Alt : {TEXT("d"), TEXT("e"), TEXT("g"), TEXT("h")})
+	{
+		Post(T.Store.Login(Alt, Alt), General, "", 20);
+	}
+	TestEqual("Nor can many accounts", CountBy(General, Loner), 1);
+
+	// A group's own boards.
+	const int64 Wolves = T.Store.CreateSystem("w", "Wolves");
+	const int64 Den = T.Store.AddBoard(Wolves, "Den");
+	const int64 Hunt = T.Store.AddBoard(Wolves, "Hunt");
+	Post(Wolf, Den, "w", 6);
+	Post(Fox, Den, "f", 20);
+	TestEqual("Visitors can't push out the hosts", CountBy(Den, Wolf), 6);
+	TestEqual("Hosts aren't counted at home", T.Store.RecentPosts(Wolf, "w"), 50);
+	Post(Wolf, Hunt, "w", 8);
+	TestEqual("All of a group's boards share a limit", T.Store.Boards(Wolf, Wolves)[0].Messages + T.Store.Boards(Wolf, Wolves)[1].Messages, 10);
+
+	Post(Fox, Den, "f", 20);
+	TestEqual("Flooding one doesn't clear another", CountBy(Hunt, Wolf), 8);
+
+	// The whole server: 8 on General and 10 of the Wolves', so 2 more fit.
+	const int64 Foxes = T.Store.CreateSystem("f", "Foxes");
+	const int64 Earth = T.Store.AddBoard(Foxes, "Earth");
+	Post(Fox, Earth, "f", 4);
+	TestEqual("The biggest group makes room", T.Store.Boards(Wolf, Wolves)[0].Messages + T.Store.Boards(Wolf, Wolves)[1].Messages, 8);
+	TestTrue("Others don't", CountBy(Earth, Fox) == 4 && T.Store.Messages(Wolf, General).size() == 8);
+
+	// Mailboxes.
+	T.Store.SendMail(Fox, Loner, "Keep", "Text");
+	for (int32 i = 0; i < 20; ++i)
+	{
+		T.Store.SendMail(Wolf, Loner, "Spam", "Text");
+	}
+	const auto Inbox = T.Store.Mail(Loner);
+	TestTrue("A flood of mail doesn't push out the rest", Inbox.size() == 5 && Inbox.back().AuthorId == Fox);
+
+	// The hourly limit, on the screen.
+	bbs::Host Host = MakeHost();
+	Host.GroupSystems = true;
+	Host.UserGroup = bbs::Group{"w", "Wolves", true};
+	bbs::Session Busy(T.Store, Host, bbs::User{Wolf, "Wolf"}, bbs::Device{"Terminal"});
+	Type(Busy, "b\npAgain\nAnd again");
+	Busy.Key(bbs::key::Send);
+	TestTrue("Too many", Shows(Busy, "The Wolves have posted a lot"));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsRightsTest, "HeyoteBBS.Rights", Flags)
+bool FBbsRightsTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const auto Player = [&T](const TCHAR* Name) { return bbs::User{T.Store.Login(Name, Name), TCHAR_TO_UTF8(Name)}; };
+	const bbs::User Alex = Player(TEXT("Alex"));
+	const bbs::User Blake = Player(TEXT("Blake"));
+	const bbs::User Casey = Player(TEXT("Casey"));
+	const bbs::User Fox = Player(TEXT("Fox"));
+	const auto LogOn = [&T](const bbs::User& Who, const char* Key, const char* Name, bool bLeader, const char* Home = "") {
+		bbs::Host Host = MakeHost();
+		Host.GroupSystems = true;
+		Host.UserGroup = bbs::Group{Key, Name, bLeader};
+		bbs::Device Device{"Terminal"};
+		Device.HomeGroup = Home;
+		return MakeUnique<bbs::Session>(T.Store, Host, Who, Device);
+	};
+	// Opens the screen for one member's rights, and changes the one on this line.
+	const auto Change = [](bbs::Session& S, int32 MemberLine, int32 RightLine) {
+		for (int32 i = 0; i < 6 && !Shows(S, "Private mail"); ++i) { S.Key(U'q'); }
+		S.Key(U'r');
+		for (int32 i = 0; i < 4; ++i) { S.Key(bbs::key::Down); }
+		Type(S, "\n");
+		for (int32 i = 0; i < MemberLine; ++i) { S.Key(bbs::key::Down); }
+		Type(S, "\n");
+		for (int32 i = 0; i < RightLine; ++i) { S.Key(bbs::key::Down); }
+		Type(S, "\n");
+	};
+
+	auto Leader = LogOn(Alex, "w", "Wolves", true);
+	Type(*Leader, "r\n\n");
+	const int64 Wolves = T.Store.SystemOfGroup("w")->Id;
+	const int64 Den = T.Store.Boards(Alex.Id, Wolves)[0].Id;
+	T.Store.Post(Alex.Id, Den, "Plans", "Text", "w");
+	auto Member = LogOn(Blake, "w", "Wolves", false, "w");
+	auto Other = LogOn(Casey, "w", "Wolves", false, "w");
+	TestFalse("A member has none at first", Shows(*Member, "Run the"));
+	Type(*Member, "b\n\nk");
+	TestTrue("So can't pin", Shows(*Member, "Only moderators can pin"));
+
+	// The leader is first in the list, then the rest by name.
+	Change(*Leader, 1, 0);
+	TestTrue("Given", Shows(*Leader, "Given.") && T.Store.Rights(Wolves, Blake.Id) == bbs::right::Moderate);
+	Type(*Member, "k");
+	TestTrue("It works at once", Shows(*Member, "Pinned"));
+	Type(*Member, "qqqr");
+	TestFalse("But only that", Shows(*Member, "Run the"));
+	Change(*Leader, 0, 0);
+	TestTrue("The leader can't lose any", Shows(*Leader, "You lead"));
+
+	// The menu of a member who is waiting shows it, and the highlight stays where it was.
+	Other->Key(bbs::key::End);
+	T.Store.SetRights(Wolves, Casey.Id, bbs::right::Boards);
+	Other->Refresh();
+	TestTrue("The menu keeps up", Shows(*Other, "Run the Wolves"));
+	T.Store.SetRights(Wolves, Casey.Id, 0);
+	Other->Refresh();
+	TestFalse("Both ways", Shows(*Other, "Run the"));
+	Other->Key(bbs::key::Enter);
+	TestTrue("The highlight stays on log off", Other->Closed());
+	Other = LogOn(Casey, "w", "Wolves", false, "w");
+
+	// Someone who may give rights.
+	Change(*Leader, 1, 4);
+	Change(*Member, 2, 0);
+	TestEqual("Passes on what they have", T.Store.Rights(Wolves, Casey.Id), bbs::right::Moderate);
+	Change(*Member, 2, 2);
+	TestTrue("Not what they don't", Shows(*Member, "only give rights that you have") && T.Store.Rights(Wolves, Casey.Id) == bbs::right::Moderate);
+	Change(*Member, 2, 4);
+	TestTrue("Or the right to give rights", Shows(*Member, "Only the leader"));
+	Change(*Member, 1, 2);
+	TestTrue("Or to themselves", Shows(*Member, "your own rights"));
+	Change(*Member, 0, 0);
+	TestTrue("Or change the leader", Shows(*Member, "Only the leader"));
+	Change(*Leader, 2, 4);
+	Change(*Member, 2, 0);
+	TestTrue("Or another who can", Shows(*Member, "Only the leader") && (T.Store.Rights(Wolves, Casey.Id) & bbs::right::Moderate));
+	Type(*Member, "qqqr\n");
+	TestTrue("Or change the settings", Shows(*Member, "don't have the right"));
+	Type(*Member, "\x1b");
+	Type(*Member, "r");
+	Member->Key(bbs::key::End);
+	Type(*Member, "dd");
+	TestEqual("Or delete a board", static_cast<int32>(T.Store.Boards(Alex.Id, Wolves).size()), 1);
+
+	// Taken away while they are using it.
+	Change(*Other, 1, 0);
+	TestEqual("Casey can't change Blake", T.Store.Rights(Wolves, Blake.Id), bbs::right::Moderate | bbs::right::Members);
+	Type(*Other, "qqqr");
+	for (int32 i = 0; i < 4; ++i) { Other->Key(bbs::key::Down); }
+	Type(*Other, "\n\n");
+	T.Store.SetRights(Wolves, Casey.Id, 0);
+	Type(*Other, "\n");
+	TestTrue("Gone at once", Shows(*Other, "don't have the right"));
+
+	// The color of its terminals, for those who may change the settings.
+	TestEqual("Not the server's color", T.Store.GetSystem(Wolves)->Color, 1);
+	TestNotEqual("Two that differ", T.Store.GetSystem(Wolves)->Color2, 1);
+	TSet<TPair<int32, int32>> Pairs;
+	for (int32 i = 2; i < 32; ++i) { Pairs.Add({bbs::StartColor(i), bbs::StartColor2(i)}); }
+	bool bAllTwo = Pairs.Num() == 30;
+	for (const auto& Pair : Pairs) { bAllTwo &= Pair.Key != Pair.Value && Pair.Key >= 1 && Pair.Key <= 6 && Pair.Value >= 1 && Pair.Value <= 6; }
+	TestTrue("The first 30 differ", bAllTwo);
+	const uint32 Before = T.Store.GetSystemsVersion();
+	auto Painter = LogOn(Alex, "w", "Wolves", true);
+	const auto Paint = [](bbs::Session& S) {
+		S.Key(U'r');
+		S.Key(bbs::key::Home);
+		for (int32 i = 0; i < 5; ++i) { S.Key(bbs::key::Down); }
+		S.Key(bbs::key::Enter);
+		S.Key(bbs::key::Enter);
+	};
+	Paint(*Painter);
+	TestTrue("Next color", Shows(*Painter, "Green") && T.Store.GetSystem(Wolves)->Color == 2 && T.Store.GetSystemsVersion() != Before);
+	for (int32 i = 0; i < 5; ++i) { Painter->Key(bbs::key::Enter); }
+	TestEqual("Around to the first", T.Store.GetSystem(Wolves)->Color, 0);
+	Painter->Key(bbs::key::Down);
+	const int32 Trim = T.Store.GetSystem(Wolves)->Color2;
+	TSet<int32> Trims;
+	for (int32 i = 0; i < 8; ++i) { Painter->Key(bbs::key::Enter); Trims.Add(T.Store.GetSystem(Wolves)->Color2); }
+	TestTrue("Every color, and none", Trims.Num() == 8 && Trims.Contains(-1) && T.Store.GetSystem(Wolves)->Color2 == Trim);
+	Painter->Key(bbs::key::Down);
+	Type(*Painter, "\n|12Keep out\nor else");
+	Painter->Key(bbs::key::Preview);
+	TestTrue("Preview as on the terminal", Shows(*Painter, "Keep out") && Shows(*Painter, "READY"));
+	Painter->Key(bbs::key::Escape);
+	Painter->Key(bbs::key::Send);
+	TestTrue("Idle text", Shows(*Painter, "Saved.") && T.Store.GetSystem(Wolves)->Idle == "|12Keep out\nor else");
+	const bbs::Screen Small = bbs::DrawIdle("|12Keep out\nor else", "Gate", true);
+	TestTrue("In the middle", Small.Columns() == 40 && Small.RowText(5) == std::string(16, ' ') + "Keep out" && Small.At(16, 5).Attr == 12 && Small.RowText(13).find("Gate") == 1 && Small.RowText(13).find("IN USE") != std::string::npos);
+	TestEqual("Larger if it has to be", bbs::DrawIdle(std::string(60, 'x'), "", false).Columns(), 80);
+	// It starts with what is there. Emptying it brings the names back.
+	Painter->Key(bbs::key::Enter);
+	TestTrue("Edits what is there", Shows(*Painter, "or else"));
+	Painter->Key(bbs::key::SelectAll);
+	Painter->Key(bbs::key::Delete);
+	Painter->Key(bbs::key::Send);
+	TestTrue("Names again", T.Store.GetSystem(Wolves)->Idle.empty() && Shows(*Painter, "names again"));
+	// The right is taken away while they write.
+	T.Store.SetRights(Wolves, Casey.Id, bbs::right::Settings);
+	auto Writer = LogOn(Casey, "w", "Wolves", false);
+	Paint(*Writer);
+	Writer->Key(bbs::key::End);
+	Type(*Writer, "\nMine now");
+	T.Store.SetRights(Wolves, Casey.Id, 0);
+	Writer->Key(bbs::key::Send);
+	TestTrue("Not after the right is gone", T.Store.GetSystem(Wolves)->Idle.empty() && Shows(*Writer, "don't have the right"));
+	T.Store.SetColors(Wolves, 0, Trim);
+	// Moderators have the server's own terminals, and any other's if it has to be cleaned up.
+	const bbs::User Boss = Player(TEXT("Boss"));
+	TestFalse("Not for others", Shows(*LogOn(Alex, "w", "Wolves", true), "Look of the terminals"));
+	T.Store.SetLevel(Boss.Id, bbs::level::Moderator);
+	auto Admin = LogOn(Boss, "", "", false);
+	Type(*Admin, "e\n");
+	TestEqual("The server's color", T.Store.GetSystem(1)->Color, 1);
+	Admin->Key(bbs::key::End);
+	Type(*Admin, "\nWelcome aboard");
+	Admin->Key(bbs::key::Send);
+	TestTrue("The server's text", T.Store.GetSystem(1)->Idle == "Welcome aboard");
+	T.Store.SetRights(Wolves, Casey.Id, bbs::right::Boards);
+	auto NoPainter = LogOn(Casey, "w", "Wolves", false);
+	Paint(*NoPainter);
+	TestEqual("Not without the right", T.Store.GetSystem(Wolves)->Color, 0);
+	T.Store.SetRights(Wolves, Casey.Id, 0);
+
+	// What a terminal of the tribe says to each.
+	TestTrue("Connects", Shows(*LogOn(Alex, "w", "Wolves", true, "w"), "CONNECT - Wolves @"));
+	auto Refused = LogOn(Fox, "f", "Foxes", true, "w");
+	TestTrue("Says why not", Shows(*Refused, "CONNECT - Test") && Shows(*Refused, "Wolves is for members only"));
+	TestTrue("How to start one", Shows(*LogOn(Fox, "f", "Foxes", true, "f"), "Press R to start one"));
+
+	// From the list of boards.
+	auto AtHome = LogOn(Alex, "w", "Wolves", true, "w");
+	Type(*AtHome, "b");
+	TestTrue("A hint to add a board", Shows(*AtHome, "A:Add a board"));
+	Type(*AtHome, "aHunts\n");
+	TestTrue("Added", Shows(*AtHome, "Added.") && T.Store.Boards(Alex.Id, Wolves).size() == 2);
+	T.Store.DeleteBoard(T.Store.Boards(Alex.Id, Wolves)[1].Id);
+	auto Public = LogOn(Alex, "w", "Wolves", true);
+	Type(*Public, "ba");
+	TestTrue("Not to the server's own", Shows(*Public, "server's owner") && !Shows(*Public, "A:Add"));
+	Type(*Public, "\n");
+	TestTrue("How to start", Shows(*Public, "Press P to start") && Shows(*Public, "P:Post a new message"));
+
+	// Another tribe's leader, and their members, have no say, even on a board that both carry.
+	T.Store.UpdateSystem(Wolves, "Wolves", bbs::Visitors::Post);
+	T.Store.UpdateBoard(Den, true, true);
+	auto Rival = LogOn(Fox, "f", "Foxes", true);
+	Type(*Rival, "r\n\n");
+	const int64 Foxes = T.Store.SystemOfGroup("f")->Id;
+	T.Store.SetCarried(Foxes, Den, true);
+	Type(*Rival, "qn");
+	Rival->Key(bbs::key::Down);
+	Type(*Rival, "\nb\n\nk");
+	TestTrue("A rival leader can't pin", Shows(*Rival, "Wolves @") && Shows(*Rival, "Only moderators can pin"));
+	Type(*Rival, "dd");
+	TestEqual("Or delete", T.Store.Boards(Alex.Id, Wolves)[0].Messages, 1);
+	Type(*Rival, "qp");
+	TestTrue("Or announce", Shows(*Rival, "Only moderators can post"));
+	auto Home = LogOn(Fox, "f", "Foxes", true, "f");
+	Type(*Home, "b");
+	Home->Key(bbs::key::Down);
+	Type(*Home, "\n\ndd");
+	TestTrue("Nor from home", Shows(*Home, "Plans") && T.Store.Boards(Alex.Id, Wolves)[0].Messages == 1);
+	T.Store.SetRights(Wolves, Fox.Id, bbs::right::All);
+	TestEqual("Nor be given rights", T.Store.Rights(Wolves, Fox.Id), 0);
+
+	// Leaving ends them, even for someone who comes back.
+	LogOn(Blake, "f", "Foxes", false);
+	LogOn(Blake, "w", "Wolves", false);
+	TestEqual("Leaving ends them", T.Store.Rights(Wolves, Blake.Id), 0);
+	// The lead passes to someone else.
+	LogOn(Alex, "w", "Wolves", false);
+	auto Next = LogOn(Casey, "w", "Wolves", true);
+	TestTrue("A new leader has every right", Shows(*Next, "Run the Wolves"));
+	auto Former = LogOn(Alex, "w", "Wolves", false);
+	TestFalse("The last one has none", Shows(*Former, "Run the"));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsEditorTest, "HeyoteBBS.Editor", Flags)
+bool FBbsEditorTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const bbs::User Alex{T.Store.Login(TEXT("a"), TEXT("Alex")), "Alex"};
+	bbs::Host Host = MakeHost();
+	Host.MaxBody = 1000;
+	Host.Filter = [](const std::string& Text) { return Text.find("darn") == std::string::npos ? Text : std::string("****"); };
+	bbs::Session S(T.Store, Host, Alex, bbs::Device{"Terminal"});
+	// What is written so far, by copying all of it.
+	const auto Text = [&S] {
+		S.Key(bbs::key::Ctrl('k'));
+		S.Key(U'h');
+		S.Key(bbs::key::Copy);
+		return FString(UTF8_TO_TCHAR(S.TakeCopied().c_str()));
+	};
+	// ^ and a letter is Ctrl.
+	const auto Keys = [&S](const char* List) {
+		for (; *List; ++List)
+		{
+			if (*List == '^') { S.Key(bbs::key::Ctrl(*++List)); }
+			else { S.Key(static_cast<char32_t>(*List)); }
+		}
+	};
+	const auto Clear = [&S] { S.Key(bbs::key::SelectAll); S.Key(bbs::key::Delete); };
+
+	S.Paste("qqq\nb");
+	TestTrue("Pasting is never a command", !S.Closed() && Shows(S, "Private mail") && Shows(S, "Start a message first"));
+	Type(S, "b\np");
+	S.Paste("\n  A subject\r\nnot this");
+	TestTrue("One line in a field", Shows(S, "A subject") && !Shows(S, "not this"));
+	Type(S, "\n");
+
+	// WordStar.
+	Type(S, "one two three\nfour");
+	Keys("^qr^f^t");
+	TestEqual("Word right, delete word", Text(), FString(TEXT("one three\nfour")));
+	Keys("^u");
+	TestEqual("Undo", Text(), FString(TEXT("one two three\nfour")));
+	Keys("^qr^kb^f^k^k^qc^kc");
+	TestEqual("Copy a block", Text(), FString(TEXT("one two three\nfourone ")));
+	Keys("^u^qr^kb^f^kk^qc^kv");
+	TestEqual("Move a block", Text(), FString(TEXT("two three\nfourone ")));
+	Keys("^qr^x^y");
+	TestEqual("Delete a line", Text(), FString(TEXT("two three\n")));
+	Keys("^qr^d^d^d^qy");
+	TestEqual("Delete to the end", Text(), FString(TEXT("two\n")));
+	Keys("^qr^vT^v^aa^g");
+	TestEqual("Type over, then insert", Text(), FString(TEXT("awo\n")));
+	Keys("^k");
+	TestTrue("Shows a command that isn't finished", Shows(S, "^K"));
+	S.Key(bbs::key::Escape);
+	TestTrue("Esc ends only that", Shows(S, "awo") && !Shows(S, "throw this away"));
+	S.Key(bbs::key::Help);
+	TestTrue("Keys", Shows(S, "Keys for writing"));
+	S.Key(bbs::key::Escape);
+
+	// Shift and the arrows.
+	Clear();
+	Type(S, "hello world");
+	for (int32 i = 0; i < 5; ++i) { S.Key(bbs::key::Anchor); S.Key(bbs::key::Left); }
+	S.Key(bbs::key::Copy);
+	TestEqual("Copies what is selected", FString(UTF8_TO_TCHAR(S.TakeCopied().c_str())), FString(TEXT("world")));
+	S.Paste("there");
+	TestEqual("Pasting replaces it", Text(), FString(TEXT("hello there")));
+	S.Key(bbs::key::Ctrl('u'));
+	TestEqual("And can be undone", Text(), FString(TEXT("hello world")));
+	S.Key(bbs::key::Cut);
+	TestTrue("Nothing to cut", S.TakeCopied().empty() && Shows(S, "Select something"));
+	Clear();
+	S.Paste("a\r\nb\tc\x01\xE2\x80\xAE.");
+	TestEqual("Control characters are left out", Text(), FString(TEXT("a\nb    c.")));
+	Clear();
+	S.Paste(std::string(1500, 'x'));
+	TestTrue("Too long is cut, and says so", Text().Len() == 1000 && (S.Paste("y"), Shows(S, "part of it")));
+	Type(S, "z");
+	TestEqual("And stays so", Text().Len(), 1000);
+
+	// Pictures. The same one as Unicode, as DOS bytes shown as Windows characters, and moved around.
+	Clear();
+	S.Paste("\x1b[2J\x1b[1;31m\xE2\x96\x88\xE2\x96\x88\x1b[0;44m \x1b[0m\r\nend");
+	const FString Red = Text();
+	TestEqual("ANSI becomes color codes", Red, FString(TEXT("|12\x2588\x2588|17 \n|07|16end")));
+	Clear();
+	S.Paste("\x1b[1;31m\xC3\x9B\xC3\x9B\x1b[0;44m \x1b[0m\r\nend");
+	TestEqual("From a text editor", Text(), Red);
+	Clear();
+	S.Paste("\x1b[2;1Hend\x1b[1;1H\x1b[1;31m\xE2\x96\x88\xE2\x96\x88\x1b[0;44m ");
+	TestEqual("Drawn in another order", Text(), Red);
+	S.Key(bbs::key::Preview);
+	TestTrue("Preview", Shows(S, "How it will look") && Shows(S, "\nend") && S.GetScreen().At(0, 4).Attr == 12 && S.GetScreen().At(2, 4).Attr == 0x1C);
+	S.Key(bbs::key::Escape);
+	std::string Big = "\x1b[0m";
+	for (int32 i = 0; i < 600; ++i) { Big += i % 2 ? "\x1b[31mX" : "\x1b[32mX"; }
+	S.Paste(Big);
+	TestTrue("Half a picture is no use", Shows(S, "That picture takes") && Text() == Red);
+	Keys("^qc\x1b");
+	Keys("^p2");
+	TestTrue("WWIV's color keys", Text().EndsWith(TEXT("end|14")));
+	Type(S, "!");
+	S.Key(bbs::key::Send);
+	TestTrue("Posted", Shows(S, "Posted."));
+	Type(S, "\n");
+	TestTrue("Read in color", Shows(S, "\nend!") && S.GetScreen().At(0, 4).Attr == 12 && S.GetScreen().At(3, 5).Attr == 14);
+	S.Key(bbs::key::Copy);
+	TestEqual("Copied without the codes", FString(UTF8_TO_TCHAR(S.TakeCopied().c_str())), FString(TEXT("\x2588\x2588 \nend!")));
+
+	// The filter isn't fooled by a code inside a word.
+	Type(S, "qpBad\nda|12rn");
+	S.Key(bbs::key::Ctrl('k'));
+	S.Key(bbs::key::Ctrl('d'));
+	Type(S, "\n");
+	TestTrue("Filtered", Shows(S, "****") && !Shows(S, "rn"));
+
+	// On a narrow screen a wide picture is cut, so what is left still lines up.
+	Type(S, "qpWide\n");
+	S.Paste("\x1b[0m" + [] { std::string Row; for (int32 i = 0; i < 60; ++i) { Row += "\xE2\x96\x88"; } return Row; }() + "\r\nsecond");
+	S.Key(bbs::key::Send);
+	bbs::Session Narrow(T.Store, Host, Alex, bbs::Device{"Tablet", 40, 16, {}, true});
+	Type(Narrow, "b\n\n");
+	TestTrue("Cut", Shows(Narrow, "Wide") && Narrow.GetScreen().RowText(5) == "second");
+	// Leaving with ^KQ asks first, as Esc does.
+	Type(S, "pGone\nx");
+	Keys("^k^q");
+	TestTrue("Asks", Shows(S, "throw this away"));
+	Keys("^k^q");
+	TestTrue("Leaves", Shows(S, "Cancelled."));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsKeysTest, "HeyoteBBS.Keys", Flags)
+bool FBbsKeysTest::RunTest(const FString&)
+{
+	// Not the clipboard of whoever runs the tests.
+	FString Clipboard = TEXT("from outside");
+	TGuardValue<TFunction<void(const FString&)>> GuardSet(FBbsClipboard::Set, [&Clipboard](const FString& Text) { Clipboard = Text; });
+	TGuardValue<TFunction<FString()>> GuardGet(FBbsClipboard::Get, [&Clipboard] { return Clipboard; });
+	TArray<uint16> Sent;
+	FString Pasted;
+	const TSharedRef<FBbsScreenModel> Model = MakeShared<FBbsScreenModel>();
+	Model->Reset(40, 12);
+	Model->Put(0, 1, TEXT("First line"), 7);
+	Model->Put(0, 2, TEXT("Second line"), 7);
+	const TSharedRef<SBbsScreen> Screen = SNew(SBbsScreen).Model(Model)
+		.OnKey(FOnBbsKey::CreateLambda([&Sent](uint16 Key) { Sent.Add(Key); }))
+		.OnPaste(FOnBbsPaste::CreateLambda([&Pasted](const FString& Text) { Pasted = Text; }));
+	const auto Press = [&](const FKey& Key, bool bCtrl, bool bShift = false) {
+		Sent.Reset();
+		const FModifierKeysState Held(bShift, false, bCtrl, false, false, false, false, false, false);
+		Screen->OnKeyDown(FGeometry(), FKeyEvent(Key, Held, 0, false, 0, 0));
+		return Sent;
+	};
+	const auto Is = [](char32_t Key) { return TArray<uint16>{static_cast<uint16>(Key)}; };
+	Screen->bWordStar = false;
+	TestTrue("Copy", Press(EKeys::C, true) == Is(bbs::key::Copy));
+	TestTrue("Cut", Press(EKeys::X, true) == Is(bbs::key::Cut));
+	TestTrue("Paste", Press(EKeys::V, true).IsEmpty() && Pasted == TEXT("from outside"));
+	TestTrue("WordStar's others work too", Press(EKeys::Y, true) == Is(bbs::key::Ctrl('y')));
+	Press(EKeys::K, true);
+	TestTrue("^K^C is WordStar's", Press(EKeys::C, true) == Is(bbs::key::Ctrl('c')));
+	TestTrue("Only the next key", Press(EKeys::C, true) == Is(bbs::key::Copy));
+	TestTrue("Shift selects", Press(EKeys::Left, false, true) == TArray<uint16>{static_cast<uint16>(bbs::key::Anchor), static_cast<uint16>(bbs::key::Left)});
+	TestTrue("By words", Press(EKeys::Right, true) == Is(bbs::key::Ctrl('f')));
+	Screen->bWordStar = true;
+	TestTrue("WordStar", Press(EKeys::C, true) == Is(bbs::key::Ctrl('c')) && Press(EKeys::X, true) == Is(bbs::key::Ctrl('x')));
+	Pasted.Reset();
+	TestTrue("Its paste", Press(EKeys::Insert, false, true).IsEmpty() && Pasted == TEXT("from outside"));
+	TestTrue("Its copy", Press(EKeys::Insert, true) == Is(bbs::key::Copy));
+	TestTrue("Its cut", Press(EKeys::Delete, false, true) == Is(bbs::key::Cut));
+	TestEqual("Text from the screen", Model->GetText(FIntPoint(3, 2), FIntPoint(6, 1)), FString(TEXT("line")) + LINE_TERMINATOR + TEXT("Seco"));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsBaudTest, "HeyoteBBS.Baud", Flags)
+bool FBbsBaudTest::RunTest(const FString&)
+{
+	FBbsScreenModel Target;
+	FBbsScreenModel Shown;
+	Target.Reset(40, 3);
+	Shown.Reset(40, 3);
+	Target.Put(0, 0, TEXT("Hello there"), 7);
+	Target.Put(5, 2, TEXT("Menu"), 7);
+	float Budget = 7.f;
+	TestFalse("Not all at once", Shown.TypeToward(Target, Budget));
+	TestEqual("Spaces are free", Shown.ToString(), FString(TEXT("Hello th\n\n\n")));
+	TestTrue("The cursor is where it got to", Shown.CursorX == 8 && Shown.CursorY == 0);
+	Budget += 100.f;
+	TestTrue("Done", Shown.TypeToward(Target, Budget));
+	TestEqual("All of it", Shown.ToString(), Target.ToString());
+	TestTrue("Idle time isn't saved", Budget <= 1.f);
+
+	// A highlight moves at once.
+	Budget = 0.f;
+	Target.Put(5, 2, TEXT("Menu"), 0x30);
+	TestTrue("Colors are free", Shown.TypeToward(Target, Budget) && Shown.Attrs == Target.Attrs);
+
+	// Old text goes first, and an unchanged line stays.
+	Target.Put(5, 2, TEXT("Post"), 7);
+	TestFalse("New text", Shown.TypeToward(Target, Budget));
+	TestEqual("Wiped", Shown.ToString(), FString(TEXT("Hello there\n\n\n")));
 	return true;
 }
 
@@ -260,7 +906,7 @@ bool FBbsNetworkTest::RunTest(const FString&)
 	Type(A, "qn");
 	A.Key(bbs::key::Down);
 	Type(A, "\n");
-	TestTrue("Connected", Shows(A, "Connected to Wolves") && Shows(A, "Hang up"));
+	TestTrue("Connected", Shows(A, "CONNECT - Wolves @") && Shows(A, "Hang up"));
 	Type(A, "b\npPlans\nAttack at dawn");
 	A.Key(bbs::key::Send);
 	TestTrue("Posted", Shows(A, "Posted."));
@@ -331,6 +977,450 @@ bool FBbsNetworkTest::RunTest(const FString&)
 	T.Store.Close();
 	TestTrue("Opens again", T.Open());
 	TestTrue("The Foxes are still there", T.Store.SystemOfGroup("f").has_value());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsStaffTest, "HeyoteBBS.Staff", Flags)
+bool FBbsStaffTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const auto Player = [&T](const TCHAR* Identity, const TCHAR* Name, int32 Level = 0) { return bbs::User{T.Store.Login(Identity, Name, Level), TCHAR_TO_UTF8(Name)}; };
+	const bbs::User Boss = Player(TEXT("steam:1"), TEXT("Boss"), bbs::level::Sysop);
+	const bbs::User Mod = Player(TEXT("steam:2"), TEXT("Mod"));
+	const bbs::User Alex = Player(TEXT("steam:3|char:alex"), TEXT("Alex"));
+	const bbs::User Troll = Player(TEXT("steam:4|char:troll"), TEXT("Troll"));
+	const int64 General = T.Store.Boards(Alex.Id)[0].Id;
+	int32 Reported = 0;
+	const auto LogOn = [&](const bbs::User& Who, int32 Columns = 80, int32 Rows = 25) {
+		bbs::Host Host = MakeHost();
+		Host.GroupSystems = true;
+		Host.UserGroup = bbs::Group{"t", "Trolls", Who.Id == Troll.Id};
+		Host.Reported = [&Reported] { ++Reported; };
+		return MakeUnique<bbs::Session>(T.Store, Host, Who, bbs::Device{"Terminal", Columns, Rows});
+	};
+	// To the main menu, then these keys.
+	const auto From = [](bbs::Session& S, const char* Keys) {
+		for (int32 i = 0; i < 8 && !Shows(S, "Log off"); ++i) { S.Key(U'q'); }
+		Type(S, Keys);
+	};
+	// Opens a player's screen, and does what is on the line that has this text, if there is one.
+	const auto Do = [&](bbs::Session& S, int64 Id, const char* Text) {
+		From(S, "s");
+		S.Key(bbs::key::Down);
+		Type(S, ("\nf#" + std::to_string(Id) + "\n\n").c_str());
+		for (int32 i = 0; i < 20; ++i)
+		{
+			S.Key(bbs::key::Enter);
+			if (Shows(S, (std::string("Press Enter again: ") + Text).c_str()))
+			{
+				S.Key(bbs::key::Enter);
+				return;
+			}
+			S.Key(bbs::key::Down);
+		}
+	};
+	const auto Ban = [&T](const bbs::User& Who) { return T.Store.GetStanding(Who.Id).BannedUntil != 0; };
+
+	// Who gets in.
+	auto Sysop = LogOn(Boss);
+	TestTrue("A sysop has the menu", Shows(*Sysop, "Sysop menu"));
+	auto Plain = LogOn(Alex);
+	Type(*Plain, "s");
+	TestTrue("Others don't", Shows(*Plain, "Log off") && !Shows(*Plain, "Moderate") && !Shows(*Plain, "Sysop menu"));
+	Do(*Sysop, Mod.Id, "Make a moderator");
+	TestEqual("Makes a moderator", T.Store.GetStanding(Mod.Id).Level, bbs::level::Moderator);
+	auto Moderator = LogOn(Mod);
+	Type(*Moderator, "s");
+	TestTrue("Who has less", Shows(*Moderator, "Reports") && !Shows(*Moderator, "The server's boards"));
+	Moderator->Key(bbs::key::End);
+	Type(*Moderator, "\n");
+	TestTrue("The log", Shows(*Moderator, "Boss #1 Mod #2: Make a moderator"));
+
+	// Nobody can act against their own level or above, or their own account.
+	const bbs::User Second = Player(TEXT("steam:5"), TEXT("Second"), bbs::level::Moderator);
+	const bbs::User BossAlt = Player(TEXT("steam:1|char:alt"), TEXT("Alt"));
+	for (const int64 Id : {Boss.Id, Mod.Id, Second.Id, BossAlt.Id}) { Do(*Moderator, Id, "Ban for good"); }
+	TestTrue("Not upwards or sideways", !Ban(Boss) && !Ban(Mod) && !Ban(Second) && !Ban(BossAlt));
+	Moderator->Key(bbs::key::Enter);
+	TestTrue("Says why", Shows(*Moderator, "Only for players below"));
+	Do(*Moderator, Alex.Id, "Make a moderator");
+	TestEqual("Moderators don't choose moderators", T.Store.GetStanding(Alex.Id).Level, 0);
+	Do(*Sysop, Second.Id, "Make an ordinary player");
+	TestEqual("What the settings say stays", T.Store.GetStanding(Second.Id).Level, bbs::level::Moderator);
+
+	// Reports.
+	T.Store.Post(Troll.Id, General, "Cheap gold", "Visit my site");
+	From(*Plain, "b\n\n!");
+	TestTrue("Asks first", Shows(*Plain, "Press ! again") && T.Store.ReportCount() == 0);
+	Type(*Plain, "n!");
+	TestEqual("A key between starts over", T.Store.ReportCount(), 0);
+	Type(*Plain, "!");
+	TestTrue("Reported", Shows(*Plain, "Thank you") && T.Store.ReportCount() == 1 && Reported == 1);
+	Type(*Plain, "!!");
+	TestTrue("Once each", Shows(*Plain, "already reported") && Reported == 1);
+	auto Other = LogOn(Second);
+	From(*Other, "b\n\n!!");
+	TestTrue("The same one for two", T.Store.Reports().size() == 1 && T.Store.Reports()[0].Reporters == 2 && T.Store.Reports()[0].Reporter.Id == Alex.Id);
+	auto Writer = LogOn(Troll);
+	From(*Writer, "b\n\n!");
+	TestTrue("Not your own", Shows(*Writer, "wrote this yourself"));
+	Type(*Writer, "dd");
+	TestTrue("The evidence stays", T.Store.Messages(Alex.Id, General).empty() && T.Store.Reports()[0].Body == "Visit my site");
+
+	// A report about a moderator is for someone else, and doesn't tell them who sent it.
+	T.Store.Post(Mod.Id, General, "Mine", "Moderator's text");
+	From(*Plain, "b\n\n!!");
+	From(*Moderator, "");
+	TestTrue("Counted on the menu", Shows(*Moderator, "2 new"));
+	Type(*Moderator, "s\n");
+	Moderator->Key(bbs::key::End);
+	Type(*Moderator, "\n");
+	TestTrue("Doesn't say who", Shows(*Moderator, "Moderator's text") && !Shows(*Moderator, "Alex"));
+	Type(*Moderator, "dd");
+	TestTrue("Can't settle it", Shows(*Moderator, "Only a sysop") && T.Store.Messages(Alex.Id, General).size() == 1);
+	Type(*Moderator, "l");
+	TestEqual("Or leave it", T.Store.ReportCount(), 2);
+	Type(*Moderator, "q");
+	Moderator->Key(bbs::key::Home);
+	Type(*Moderator, "\n");
+	TestTrue("Says who", Shows(*Moderator, "Alex #3 and 1 more"));
+	Type(*Moderator, "p");
+	TestTrue("To the player", Shows(*Moderator, "Troll #4") && Shows(*Moderator, "Mute for an hour"));
+	Type(*Moderator, "q");
+	TestTrue("And back", Shows(*Moderator, "Visit my site"));
+	Type(*Moderator, "l");
+	TestEqual("Left", T.Store.ReportCount(), 1);
+	// A moderator can't get at the others' posts from the board either.
+	T.Store.Post(Boss.Id, General, "Rules", "Be nice");
+	From(*Moderator, "b\n\ndd");
+	TestTrue("Not a sysop's post", Shows(*Moderator, "Only for players below") && T.Store.Messages(Alex.Id, General).size() == 2);
+	From(*Sysop, "s\n\ndd");
+	TestTrue("A sysop settles the other", T.Store.ReportCount() == 0 && T.Store.Messages(Alex.Id, General).size() == 1);
+
+	// Mail is shown to moderators only if its reader says so.
+	T.Store.SendMail(Troll.Id, Alex.Id, "Hey", "Nasty words");
+	From(*Plain, "m\n!");
+	TestTrue("Says that they will read it", Shows(*Plain, "let moderators read it"));
+	Type(*Plain, "!");
+	TestTrue("Mail", T.Store.Reports().size() == 1 && T.Store.Reports()[0].Body == "Nasty words");
+
+	// The look of a tribe's terminals.
+	const int64 Trolls = T.Store.CreateSystem("t", "Rude name");
+	T.Store.SetIdle(Trolls, "Rude text", Troll.Id);
+	From(*Plain, "n");
+	Plain->Key(bbs::key::End);
+	Type(*Plain, "!!");
+	TestTrue("Look", Shows(*Plain, "Thank you") && T.Store.Reports().size() == 2 && T.Store.Reports()[1].AuthorId == Troll.Id);
+	From(*Sysop, "s\n");
+	Sysop->Key(bbs::key::End);
+	Type(*Sysop, "\nn");
+	TestTrue("Name taken away", T.Store.GetSystem(Trolls)->Name == "Board " + std::to_string(Trolls));
+	Type(*Sysop, "dd");
+	TestTrue("Screen cleared", T.Store.GetSystem(Trolls)->Idle.empty() && T.Store.ReportCount() == 1);
+	T.Store.SetIdle(Trolls, "Other text", Troll.Id);
+	Type(*Plain, "!!");
+	TestEqual("A new text is a new report", T.Store.ReportCount(), 2);
+
+	// Mutes, while they are writing.
+	From(*Writer, "b\npSpam\nSpam");
+	Do(*Moderator, Troll.Id, "Mute for a day");
+	TestTrue("Muted", T.Store.GetStanding(Troll.Id).MutedUntil > 0);
+	Writer->Key(bbs::key::Send);
+	TestTrue("Can't post", Shows(*Writer, "You are muted") && T.Store.Messages(Alex.Id, General).size() == 1);
+	const bbs::User TrollAlt = Player(TEXT("steam:4|char:nice"), TEXT("Nice"));
+	auto Alt = LogOn(TrollAlt);
+	From(*Alt, "b\np");
+	TestTrue("Or as another character", Shows(*Alt, "You are muted"));
+	From(*Alt, "mw");
+	TestTrue("Or by mail", Shows(*Alt, "You are muted"));
+	Do(*Moderator, Troll.Id, "Lift the mute");
+	TestEqual("Lifted", T.Store.GetStanding(Troll.Id).MutedUntil, int64_t(0));
+
+	// Bans.
+	Do(*Moderator, Troll.Id, "Ban for an hour");
+	TestTrue("Banned", Ban(Troll) && !Writer->Closed());
+	Moderator->Key(bbs::key::Enter);
+	TestTrue("The highlight is on what undoes it", Shows(*Moderator, "Press Enter again: Lift the ban"));
+	Moderator->Key(bbs::key::Up);
+	Writer->Refresh();
+	TestTrue("Off within a second", Writer->Closed());
+	Alt->Key(bbs::key::Up);
+	TestTrue("Every character", Alt->Closed());
+	T.Store.ForgetPlayer(Troll.Id);
+	TestTrue("Being forgotten is no way out", Ban(Player(TEXT("steam:4|char:troll"), TEXT("Troll"))));
+	TestEqual("But what they wrote goes", T.Store.ReportCount(), 0);
+
+	// A moderator who is let go loses the screen that is open.
+	TestTrue("Is there", Shows(*Moderator, "Lift the ban"));
+	T.Store.SetLevel(Mod.Id, 0);
+	Moderator->Key(bbs::key::Enter);
+	TestTrue("And then isn't", Shows(*Moderator, "Log off") && !Shows(*Moderator, "Moderate") && Ban(TrollAlt));
+
+	// Nobody can bury the real reports.
+	for (int32 i = 0; i < 20; ++i)
+	{
+		bbs::Report Item;
+		Item.TargetId = 1000 + i;
+		T.Store.AddReport(Mod.Id, Item);
+	}
+	TestTrue("Ten an hour", T.Store.AddReport(Mod.Id, bbs::Report{}) == bbs::ReportResult::TooMany && T.Store.ReportCount() == 10);
+
+	// The server's boards.
+	From(*Sysop, "s");
+	for (int32 i = 0; i < 3; ++i) { Sysop->Key(bbs::key::Down); }
+	Type(*Sysop, "\n\nEvents\n");
+	TestTrue("Added", Shows(*Sysop, "Added.") && T.Store.Boards(Alex.Id).size() == 3 && T.Store.Boards(Alex.Id)[2].Name == "Events");
+	Sysop->Key(bbs::key::Down);
+	Type(*Sysop, "r");
+	TestTrue("Read-only", T.Store.Boards(Alex.Id)[0].ReadOnly);
+	Sysop->Key(bbs::key::Down);
+	Type(*Sysop, "dd");
+	TestEqual("Deleted", static_cast<int32>(T.Store.Boards(Alex.Id).size()), 2);
+	T.Store.Close();
+	TestTrue("Opens again", T.Open());
+	const auto Boards = T.Store.Boards(Alex.Id);
+	TestTrue("The settings don't undo it", Boards.size() == 2 && Boards[0].Name == "General" && Boards[0].ReadOnly && Boards[1].Name == "Events");
+
+	// On a tablet.
+	auto Small = LogOn(Boss, 40, 14);
+	Type(*Small, "s\n\n");
+	TestTrue("All the keys fit", Shows(*Small, "L:Leave P:Player Q"));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsMoveTest, "HeyoteBBS.Move", Flags)
+bool FBbsMoveTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const auto Player = [&T](const TCHAR* Name, int32 Level = 0) { return bbs::User{T.Store.Login(Name, Name, Level), TCHAR_TO_UTF8(Name)}; };
+	const bbs::User Alex = Player(TEXT("Alex"));
+	const bbs::User Blake = Player(TEXT("Blake"));
+	const bbs::User Casey = Player(TEXT("Casey"));
+	const bbs::User Boss = Player(TEXT("Boss"), bbs::level::Sysop);
+	std::string Gone;
+	const auto LogOn = [&](const bbs::User& Who, const char* Key, const char* Name, bool bLeader) {
+		bbs::Host Host = MakeHost();
+		Host.GroupSystems = true;
+		Host.MaxGroupBoards = 3;
+		Host.UserGroup = bbs::Group{Key, Name, bLeader};
+		Host.GroupExists = [&Gone](const std::string& Group) { return Group != Gone; };
+		return MakeUnique<bbs::Session>(T.Store, Host, Who, bbs::Device{"Terminal"});
+	};
+	const auto From = [](bbs::Session& S, const char* Keys) {
+		for (int32 i = 0; i < 8 && !Shows(S, "Log off"); ++i) { S.Key(U'q'); }
+		Type(S, Keys);
+	};
+	const auto Down = [](bbs::Session& S, int32 Times) { for (int32 i = 0; i < Times; ++i) { S.Key(bbs::key::Down); } };
+	const auto Count = [&T](int64 Board) { return static_cast<int32>(T.Store.Messages(0, Board).size()); };
+
+	auto Wolf = LogOn(Alex, "w", "Wolves", true);
+	From(*Wolf, "r\n\n");
+	const int64 Wolves = T.Store.SystemOfGroup("w")->Id;
+	const int64 Den = T.Store.Boards(Alex.Id, Wolves)[0].Id;
+	T.Store.Post(Alex.Id, Den, "Plans", "Secret", "w");
+	T.Store.UpdateBoard(Den, true, false);
+	auto Fox = LogOn(Blake, "f", "Foxes", true);
+
+	// Closing, and opening again.
+	Type(*Wolf, "q");
+	From(*Wolf, "r");
+	Down(*Wolf, 6);
+	Type(*Wolf, "\n");
+	TestTrue("The screen", Shows(*Wolf, "Offer it to a leader") && Shows(*Wolf, "1 board, 1 message"));
+	Down(*Wolf, 1);
+	Type(*Wolf, "\n");
+	TestTrue("Asks first", Shows(*Wolf, "again to close") && T.Store.GetSystem(Wolves).has_value());
+	Type(*Wolf, "\n");
+	TestTrue("Closed", Shows(*Wolf, "reopen it for 14 days") && !T.Store.GetSystem(Wolves) && !T.Store.SystemOfGroup("w") && T.Store.Systems().size() == 1);
+	TestTrue("Nobody can reach its boards", T.Store.Boards(Alex.Id, Wolves).empty() && T.Store.NetworkBoards(1).empty());
+	TestTrue("Offers to open it", Shows(*Wolf, "Start a board") && Shows(*Wolf, "Reopen"));
+	From(*Fox, "r");
+	TestFalse("Not to others", Shows(*Fox, "Reopen"));
+	// Another takes the name meanwhile.
+	Type(*Fox, "\n");
+	for (int32 i = 0; i < 10; ++i) { Fox->Key(bbs::key::Back); }
+	Type(*Fox, "Wolves\n");
+	const int64 Foxes = T.Store.SystemOfGroup("f")->Id;
+	Down(*Wolf, 1);
+	Type(*Wolf, "\n\n");
+	TestTrue("Open again", T.Store.SystemOfGroup("w")->Id == Wolves && Count(Den) == 1);
+	TestTrue("With another name, as that one is taken", T.Store.GetSystem(Wolves)->Name == "Board " + std::to_string(Wolves));
+
+	// An offer needs both sides.
+	From(*Wolf, "r");
+	Down(*Wolf, 6);
+	Type(*Wolf, "\n\nCasey\n");
+	TestTrue("Only to a leader", Shows(*Wolf, "doesn't lead a group"));
+	for (int32 i = 0; i < 10; ++i) { Wolf->Key(bbs::key::Back); }
+	Type(*Wolf, "Blake\n");
+	TestTrue("Offered", Shows(*Wolf, "Offered.") && Shows(*Wolf, "Take back the offer") && T.Store.GetSystem(Wolves)->GroupKey == "w");
+	From(*Fox, "");
+	TestTrue("They are told", Shows(*Fox, "1 new"));
+	auto FoxMember = LogOn(Casey, "f", "Foxes", false);
+	TestFalse("Members aren't", Shows(*FoxMember, "Run the"));
+	From(*Fox, "r");
+	Down(*Fox, 6);
+	Type(*Fox, "\n");
+	Down(*Fox, 2);
+	Type(*Fox, "d");
+	TestTrue("Declined", Shows(*Fox, "Declined") && T.Store.GroupBoards()[0].OfferedTo.empty());
+	// Taken back while the other looks at it.
+	T.Store.OfferSystem(Wolves, "f", Blake.Id);
+	From(*Fox, "r");
+	Down(*Fox, 6);
+	Type(*Fox, "\n");
+	Down(*Fox, 2);
+	Type(*Fox, "\n");
+	TestTrue("Asks first", Shows(*Fox, "again to join it to yours"));
+	T.Store.OfferSystem(Wolves, "", 0);
+	Type(*Fox, "\n");
+	TestTrue("Too late", Shows(*Fox, "That has changed") && T.Store.SystemOfGroup("w").has_value());
+
+	// Together. Fox carried the board, and has too many at first.
+	T.Store.SetCarried(Foxes, Den, true);
+	T.Store.SetRights(Wolves, Alex.Id, bbs::right::All);
+	T.Store.OfferSystem(Wolves, "f", Blake.Id);
+	const int64 Extra = T.Store.AddBoard(Foxes, "Two");
+	const int64 More = T.Store.AddBoard(Foxes, "Three");
+	From(*Fox, "r");
+	Down(*Fox, 6);
+	Type(*Fox, "\n");
+	Down(*Fox, 2);
+	Type(*Fox, "\n\n");
+	TestTrue("Too many boards", Shows(*Fox, "Too many boards") && T.Store.GetSystem(Wolves).has_value());
+	T.Store.DeleteBoard(More);
+	Type(*Fox, "\n\n");
+	const auto Joined = T.Store.Boards(Blake.Id, Foxes);
+	TestTrue("Joined", Shows(*Fox, "Its boards are on yours") && !T.Store.GetSystem(Wolves) && Joined.size() == 3 && Joined[1].Id == Extra && Joined[2].Id == Den && Joined[2].SystemId == Foxes);
+	TestEqual("With its messages", Count(Den), 1);
+	TestTrue("The two can be told apart", Joined[0].Name == "General" && Joined[2].Name == "General (Board " + std::to_string(Wolves) + ")");
+	Wolf->Key(bbs::key::Up);
+	TestTrue("The old leader has nothing left", !T.Store.SystemOfGroup("w"));
+
+	// What they wrote counts as the new group's own, so it isn't the first to go.
+	T.Store.Close();
+	FBbsLimits Limits{500, 200};
+	Limits.PerGroup = 2;
+	TestTrue("Opens again", T.Open(Limits));
+	T.Store.Post(Blake.Id, Den, "New", "Text", "f");
+	T.Store.Post(Casey.Id, Den, "Newer", "Text", "f");
+	TestTrue("Oldest first, as their own", Count(Den) == 2 && T.Store.Messages(0, Den)[1].Subject == "New");
+
+	// A tribe that is gone. Its last leader is only a member of the new one.
+	T.Store.SetGroup(Casey.Id, bbs::Group{"b", "Bears", true});
+	const int64 Bears = T.Store.CreateSystem("b", "Bears");
+	T.Store.AddBoard(Bears, "Cave");
+	T.Store.DeleteBoard(Extra);
+	auto Heir = LogOn(Casey, "f", "Foxes", false);
+	TestFalse("Not while it exists", Shows(*Heir, "Run the"));
+	Gone = "b";
+	Heir->Refresh();
+	TestTrue("Once it is gone", Shows(*Heir, "Run the Foxes"));
+	Type(*Heir, "r");
+	Down(*Heir, 1);
+	Type(*Heir, "\n");
+	TestTrue("Asks first", Shows(*Heir, "Your leader decides"));
+	Type(*Heir, "\n");
+	TestTrue("It is still up to the leader", Shows(*Heir, "can take it over now") && T.Store.GetSystem(Bears)->GroupKey == "b");
+	From(*Fox, "");
+	TestTrue("Who is told", Shows(*Fox, "1 new"));
+
+	// A sysop can do all of it for them.
+	T.Store.OfferSystem(Bears, "", 0);
+	auto Sysop = LogOn(Boss, "", "", false);
+	From(*Sysop, "s");
+	Down(*Sysop, 4);
+	Type(*Sysop, "\n");
+	TestTrue("Lists them", Shows(*Sysop, "Bears") && Shows(*Sysop, "Casey"));
+	Sysop->Key(bbs::key::End);
+	Type(*Sysop, "cc");
+	TestTrue("Closes", Shows(*Sysop, "closed") && !T.Store.GetSystem(Bears));
+	Type(*Sysop, "cc");
+	TestTrue("Reopens", T.Store.SystemOfGroup("b")->Id == Bears);
+	Type(*Sysop, "gBoss\n");
+	TestTrue("Not to somebody with no group", Shows(*Sysop, "isn't in a group"));
+	for (int32 i = 0; i < 5; ++i) { Sysop->Key(bbs::key::Back); }
+	Type(*Sysop, "Blake\n");
+	TestTrue("Asks first", Shows(*Sysop, "Enter again: to Blake"));
+	Type(*Sysop, "\n");
+	TestTrue("Given", Shows(*Sysop, "Given.") && !T.Store.GetSystem(Bears) && T.Store.Boards(Blake.Id, Foxes).size() == 3);
+	TestTrue("And it is in the log", T.Store.StaffLog()[0].What.find("to the group of Blake") != std::string::npos);
+
+	// The server's own can't be closed or given away.
+	TestTrue("Not the server's", !T.Store.CloseSystem(1) && !T.Store.MoveSystem(1, "f") && T.Store.GetSystem(1).has_value());
+	T.Store.CloseSystem(Foxes);
+	T.Store.DeleteOldSystems();
+	TestEqual("Closed ones are kept for now", static_cast<int32>(T.Store.GroupBoards().size()), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsBackupTest, "HeyoteBBS.Backup", Flags)
+bool FBbsBackupTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	// A folder of its own, as backups go beside the database.
+	const FString Folder = FPaths::CreateTempFilename(*(FPaths::ProjectSavedDir() / TEXT("HeyoteBBS")), TEXT("backup"), TEXT(""));
+	T.Path = Folder / TEXT("board.sqlite");
+	ON_SCOPE_EXIT
+	{
+		T.Store.Close();
+		IFileManager::Get().DeleteDirectory(*Folder, false, true);
+	};
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const int64 Alex = T.Store.Login(TEXT("a"), TEXT("Alex"));
+	const int64 General = T.Store.Boards(Alex)[0].Id;
+	const auto Post = [&](const char* Subject) { T.Store.Post(Alex, General, Subject, "Text with an \xC3\xA9"); };
+	Post("Before");
+	TestTrue("One is due", BbsBackup::IsDue(T.Path) && !BbsBackup::Newest(T.Path));
+	const FString Name = BbsBackup::Make(T.Store, T.Path, TEXT("daily"), 2);
+	TestTrue("Made", !Name.IsEmpty() && BbsBackup::List(T.Path).Num() == 1 && !BbsBackup::IsDue(T.Path));
+	Post("After");
+
+	// Only so many are kept, of each kind. Old ones, files that aren't backups, and those of another board.
+	const FString Backups = Folder / TEXT("Backups");
+	IFileManager& Files = IFileManager::Get();
+	for (const TCHAR* Other : {TEXT("board-20200101-000000-daily.sqlite"), TEXT("board-20200102-000000-daily.sqlite"), TEXT("board-20200101-000000-upgrade.sqlite"),
+							   TEXT("board-2-20200101-000000-daily.sqlite"), TEXT("board-my-own-daily.sqlite")})
+	{
+		Files.Copy(*(Backups / Other), *(Backups / Name));
+	}
+	TestEqual("Lists this board's", BbsBackup::List(T.Path).Num(), 4);
+	BbsBackup::Make(T.Store, T.Path, TEXT("manual"), 2);
+	TestEqual("Another kind doesn't push them out", BbsBackup::List(T.Path, TEXT("daily")).Num(), 3);
+	BbsBackup::Make(T.Store, T.Path, TEXT("daily"), 2);
+	const TArray<FString> Daily = BbsBackup::List(T.Path, TEXT("daily"));
+	TestTrue("The oldest go", Daily.Num() <= 2 && !Daily.Contains(TEXT("board-20200101-000000-daily.sqlite")) && Files.FileExists(*(Backups / TEXT("board-20200101-000000-upgrade.sqlite"))));
+	TestTrue("Not what isn't ours", Files.FileExists(*(Backups / TEXT("board-2-20200101-000000-daily.sqlite"))) && Files.FileExists(*(Backups / TEXT("board-my-own-daily.sqlite"))));
+
+	// Back to the first, which is now only here under its old name.
+	T.Store.Close();
+	FString Error;
+	TestFalse("No paths", BbsBackup::Restore(T.Path, TEXT("../board.sqlite"), Error));
+	FFileHelper::SaveStringToFile(TEXT("This is no database"), *(Backups / TEXT("board-20200103-000000-daily.sqlite")));
+	TestFalse("Not a damaged one", BbsBackup::Restore(T.Path, TEXT("board-20200103-000000-daily.sqlite"), Error));
+	TestTrue("Which changes nothing", T.Open() && T.Store.Messages(Alex, General).size() == 2);
+	T.Store.Close();
+	TestTrue("Restored", BbsBackup::Restore(T.Path, TEXT("board-20200101-000000-upgrade.sqlite"), Error));
+	TestTrue("As it was", T.Open() && T.Store.Messages(Alex, General).size() == 1 && T.Store.Messages(Alex, General)[0].Subject == "Before");
+	TestTrue("All of it", T.Store.Read(Alex, T.Store.Messages(Alex, General)[0].Id)->Body == "Text with an \xC3\xA9");
+
+	// A large board, as everyone waits for it.
+	const std::string Long(4000, 'x');
+	for (int32 i = 0; i < 400; ++i) { T.Store.Post(Alex, General, "Long", Long); }
+	const double Start = FPlatformTime::Seconds();
+	TestFalse("Large", BbsBackup::Make(T.Store, T.Path, TEXT("manual"), 2).IsEmpty());
+	AddInfo(FString::Printf(TEXT("1.6 MB took %.0f ms"), (FPlatformTime::Seconds() - Start) * 1000.0));
 	return true;
 }
 
