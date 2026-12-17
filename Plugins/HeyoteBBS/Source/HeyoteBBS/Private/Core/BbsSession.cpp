@@ -268,6 +268,12 @@ bool Session::CanPost(const Board& B)
 	return !B.ReadOnly || Has(B.SystemId, right::Announce);
 }
 
+bool Session::CanVote() const
+{
+	// On a board that only some can post to, everyone else can still have a say.
+	return System_.Id == kMainSystem || IsMember(System_) || System_.Access == Visitors::Post || IsStaff();
+}
+
 bool Session::CanDelete(const Board& B)
 {
 	return IsStaff() || Has(B.SystemId, right::Moderate);
@@ -386,13 +392,19 @@ void Session::Refresh()
 	{
 		Draw();
 	}
+	else if (View_ == View::Read && Poll_)
+	{
+		// Others are voting too.
+		Poll_ = Store_.GetPoll(User_.Id, Current_.Id);
+		Draw();
+	}
 }
 
 // Whether it is one line to type in, which KeyField does.
 bool Session::IsField(View V)
 {
 	return V == View::To || V == View::Subject || V == View::SystemName || V == View::BoardName || V == View::FindPlayer || V == View::OfferTo || V == View::ServerBoard ||
-		   V == View::OfferItem || V == View::OfferPrice || V == View::FindOffer;
+		   V == View::OfferItem || V == View::OfferPrice || V == View::FindOffer || V == View::PollQuestion || V == View::PollChoice;
 }
 
 void Session::Key(char32_t K)
@@ -1112,6 +1124,10 @@ void Session::KeyMessages(char32_t K)
 		SubjectText_.clear();
 		Compose(bMail, View_);
 	}
+	else if (!bMail && Lower(K) == U'v')
+	{
+		StartPoll();
+	}
 }
 
 void Session::OpenItem(int Index)
@@ -1131,6 +1147,7 @@ void Session::OpenItem(int Index)
 		return;
 	}
 	Current_ = std::move(*Found);
+	Poll_ = bMail ? std::nullopt : Store_.GetPoll(User_.Id, Id);
 	Items_[static_cast<size_t>(Index)].Unread = false;
 	ItemIndex_ = Index;
 	Scroll_ = 0;
@@ -1142,6 +1159,11 @@ void Session::KeyRead(char32_t K)
 	const bool bMail = View_ == View::ReadMail;
 	const View ListView = bMail ? View::Mailbox : View::Messages;
 	const bool bMine = Current_.AuthorId == User_.Id;
+	if (Poll_ && K > U'0' && K <= U'0' + Poll_->Choices.size())
+	{
+		Vote(static_cast<int>(K - U'1'));
+		return;
+	}
 	switch (Lower(K))
 	{
 	case key::Up: --Scroll_; return;
@@ -1251,6 +1273,154 @@ void Session::KeyRead(char32_t K)
 		}
 		return;
 	default: return;
+	}
+}
+
+std::string Session::PostRefusal()
+{
+	if (const std::string Refusal = Host_.WriteRefusal(); !Refusal.empty())
+	{
+		return Refusal;
+	}
+	if (const auto B = FreshBoard(); !B || !CanPost(*B))
+	{
+		return "You can no longer post here.";
+	}
+	if (!IsStaff() && Host_.MaxGroupPostsPerHour > 0)
+	{
+		const auto Hosts = Store_.GetSystem(Boards_[static_cast<size_t>(BoardIndex_)].SystemId);
+		if (!(Hosts && IsMember(*Hosts)) && Store_.RecentPosts(User_.Id, Host_.UserGroup.Key) >= Host_.MaxGroupPostsPerHour)
+		{
+			return Host_.UserGroup.Key.empty() ? "You have posted a lot. Try again later." : "The " + Host_.UserGroup.Name + " have posted a lot. Try again later.";
+		}
+	}
+	return std::string();
+}
+
+void Session::StartPoll()
+{
+	if (const auto B = FreshBoard(); !B || !CanPost(*B))
+	{
+		Say(!B ? "That board is no longer here." : B->ReadOnly ? "Only moderators can post here." : "Visitors can only read here.", true);
+		return;
+	}
+	if (const std::string Refusal = MutedRefusal(); !Refusal.empty())
+	{
+		Say(Refusal, true);
+		return;
+	}
+	NameText_.clear();
+	NewChoices_.clear();
+	View_ = View::PollQuestion;
+}
+
+void Session::PollEntered(const std::string& Text)
+{
+	const std::string Clean = Trim(Host_.Filter(Text));
+	if (View_ == View::PollQuestion)
+	{
+		if (Clean.empty())
+		{
+			Say("Type a question.", true);
+			return;
+		}
+		SubjectText_ = Decode("Poll: " + Clean).substr(0, static_cast<size_t>(Host_.MaxSubject));
+		NameText_.clear();
+		View_ = View::PollChoice;
+		return;
+	}
+	if (!Clean.empty() && NewChoices_.size() < kMaxChoices)
+	{
+		if (std::find(NewChoices_.begin(), NewChoices_.end(), Clean) != NewChoices_.end())
+		{
+			Say("You have that one already.", true);
+			return;
+		}
+		NewChoices_.push_back(Clean);
+		NameText_.clear();
+		return;
+	}
+	if (NewChoices_.size() < 2)
+	{
+		Say("A poll needs two choices or more.", true);
+		return;
+	}
+	// They can wait here, and press Enter again.
+	std::string Refusal = MutedRefusal();
+	Refusal = Refusal.empty() ? PostRefusal() : Refusal;
+	if (!Refusal.empty())
+	{
+		Say(Refusal, true);
+		return;
+	}
+	// For reports and copying, which only know text.
+	std::string Body;
+	for (size_t i = 0; i < NewChoices_.size(); ++i)
+	{
+		Body += (i > 0 ? "\n" : "") + std::to_string(i + 1) + ". " + NewChoices_[i];
+	}
+	const int64_t BoardId = Boards_[static_cast<size_t>(BoardIndex_)].Id;
+	if (!Store_.Post(User_.Id, BoardId, Encode(SubjectText_), Body, Host_.UserGroup.Key, NewChoices_))
+	{
+		Say("Unable to post that.", true);
+		return;
+	}
+	ItemIndex_ = 0;
+	Open(View::Messages);
+	Say("Posted. Open it to vote.");
+	Host_.Written(0, BoardId);
+}
+
+void Session::Vote(int Choice)
+{
+	if (!CanVote())
+	{
+		Say("Visitors can't vote here.", true);
+		return;
+	}
+	const bool bVoted = !Poll_->Ended && Store_.Vote(User_.Id, Current_.Id, Choice);
+	if (const auto Now = Store_.GetPoll(User_.Id, Current_.Id))
+	{
+		Poll_ = Now;
+	}
+	Say(bVoted ? "Voted. You can change it until it ends." : "This poll has ended.", !bVoted);
+}
+
+void Session::DrawPoll()
+{
+	const int W = Screen_.Columns();
+	const int Total = Poll_->Total();
+	const bool bShow = Poll_->Mine >= 0 || Poll_->Ended || Current_.AuthorId == User_.Id;
+	const int RightX = W - 11;
+	int Y = 4;
+	for (size_t i = 0; i < Poll_->Choices.size() && Y < Screen_.Rows() - 4; ++i, ++Y)
+	{
+		const Poll::Choice& C = Poll_->Choices[i];
+		const bool bMine = static_cast<int>(i) == Poll_->Mine;
+		Screen_.Put(1, Y, bMine ? ">" : " ", kNew);
+		Screen_.Put(2, Y, std::to_string(i + 1), kLabel);
+		Screen_.Put(4, Y, C.Text, bMine ? kBright : kNormal, RightX - 5);
+		if (!bShow)
+		{
+			continue;
+		}
+		const int Percent = Total > 0 ? (C.Votes * 100 + Total / 2) / Total : 0;
+		const std::string Number = std::to_string(C.Votes);
+		const std::string Share = std::to_string(Percent) + "%";
+		Screen_.Put(RightX + 5 - static_cast<int>(Number.size()), Y, Number, kBright);
+		Screen_.Put(RightX + 10 - static_cast<int>(Share.size()), Y, Share, kDim);
+		const int Start = 4 + kMaxChoice + 2;
+		if (RightX - Start >= 10)
+		{
+			Screen_.Put(Start, Y, std::u32string(static_cast<size_t>(Percent * (RightX - Start - 1) / 100), U'\u2588'), Attr(bMine ? color::LightCyan : color::Cyan));
+		}
+	}
+	++Y;
+	Screen_.Put(2, Y, (Total == 1 ? std::string("1 player has") : std::to_string(Total) + " players have") + " voted.", kNormal);
+	Screen_.Put(2, Y + 1, (Poll_->Ended ? "It ended " : "It ends ") + Host_.FormatTime(Poll_->EndsAt) + ".", kDim);
+	if (Status_.empty() && !bShow)
+	{
+		Say("Press a number to vote, and see the results.");
 	}
 }
 
@@ -1538,11 +1708,12 @@ void Session::KeyField(char32_t K)
 	const bool bOffer = View_ == View::OfferTo;
 	const bool bFind = View_ == View::FindPlayer || bOffer;
 	const bool bTrade = View_ == View::OfferItem || View_ == View::OfferPrice || View_ == View::FindOffer;
-	std::u32string& Field = bName || bFind || bTrade ? NameText_ : bTo ? ToText_ : SubjectText_;
-	const int Max = bName ? 24 : bTo || bFind ? 40 : Host_.MaxSubject;
+	const bool bPoll = View_ == View::PollQuestion || View_ == View::PollChoice;
+	std::u32string& Field = bName || bFind || bTrade || bPoll ? NameText_ : bTo ? ToText_ : SubjectText_;
+	const int Max = bName ? 24 : bTo || bFind ? 40 : View_ == View::PollChoice ? kMaxChoice : View_ == View::PollQuestion ? Host_.MaxSubject - 6 : Host_.MaxSubject;
 	if (K == key::Escape)
 	{
-		Open(bTrade ? View::Trade : bOffer ? (GiveId_ != 0 ? View::GroupBoards : View::Move) : bFind ? View::Players : View_ == View::ServerBoard ? View::ServerBoards : bName ? View::Manage : WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
+		Open(bPoll ? View::Messages : bTrade ? View::Trade : bOffer ? (GiveId_ != 0 ? View::GroupBoards : View::Move) : bFind ? View::Players : View_ == View::ServerBoard ? View::ServerBoards : bName ? View::Manage : WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
 		Say("Cancelled.");
 	}
 	else if (K == key::Back)
@@ -1555,9 +1726,9 @@ void Session::KeyField(char32_t K)
 	else if (K == key::Enter)
 	{
 		const std::string Text = Trim(Encode(Field));
-		if (bTrade)
+		if (bTrade || bPoll)
 		{
-			TradeEntered(Text);
+			bPoll ? PollEntered(Text) : TradeEntered(Text);
 			return;
 		}
 		if (bOffer)
@@ -2137,25 +2308,11 @@ void Session::Finish()
 		Say("There is nothing to send yet.", true);
 		return;
 	}
-	if (const std::string Refusal = Host_.WriteRefusal(); !Refusal.empty())
+	if (const std::string Refusal = WritingMail_ ? Host_.WriteRefusal() : PostRefusal(); !Refusal.empty())
 	{
 		// Stay here, so the text isn't lost.
 		Say(Refusal, true);
 		return;
-	}
-	if (const auto B = WritingMail_ ? std::nullopt : FreshBoard(); !WritingMail_ && (!B || !CanPost(*B)))
-	{
-		Say("You can no longer post here.", true);
-		return;
-	}
-	if (!WritingMail_ && !IsStaff() && Host_.MaxGroupPostsPerHour > 0)
-	{
-		const auto Hosts = Store_.GetSystem(Boards_[static_cast<size_t>(BoardIndex_)].SystemId);
-		if (!(Hosts && IsMember(*Hosts)) && Store_.RecentPosts(User_.Id, Host_.UserGroup.Key) >= Host_.MaxGroupPostsPerHour)
-		{
-			Say(Host_.UserGroup.Key.empty() ? "You have posted a lot. Try again later." : "The " + Host_.UserGroup.Name + " have posted a lot. Try again later.", true);
-			return;
-		}
 	}
 	const std::string Subject = Host_.Filter(Trim(Encode(SubjectText_)));
 	const std::string Filtered = Filter(Body);
@@ -2226,6 +2383,8 @@ void Session::Draw()
 	case View::OfferItem:
 	case View::OfferPrice:
 	case View::FindOffer:
+	case View::PollQuestion:
+	case View::PollChoice:
 	case View::ServerBoard: DrawField(); break;
 	case View::Body: DrawBody(); break;
 	}
@@ -2501,6 +2660,10 @@ void Session::DrawMessages()
 	}
 	const std::string Write = bMail ? "W:Write" : !CanPost(Boards_[static_cast<size_t>(BoardIndex_)]) ? "" : W >= 60 ? "P:Post a new message" : "P:Post";
 	Help_ = Write + (Write.empty() ? "" : "  ") + "Enter:Read  N:Next unread  Q:Back";
+	if (!bMail && !Write.empty())
+	{
+		Help_ = W >= 60 ? "P:Post a new message  V:Start a poll  Enter:Read  N:Next unread  Q:Back" : "P:Post V:Poll Enter N:Next unread Q:Back";
+	}
 }
 
 void Session::DrawRead()
@@ -2514,10 +2677,22 @@ void Session::DrawRead()
 	Screen_.Put(WhenX > X ? WhenX : X + 1, 1, When, kDim);
 	Screen_.Put(1, 2, Current_.Subject, kBright);
 
-	DrawMessage(Decode(Current_.Body));
+	if (Poll_)
+	{
+		DrawPoll();
+	}
+	else
+	{
+		DrawMessage(Decode(Current_.Body));
+	}
 	const std::string Keep = bMail ? "K:Save " : CanDelete(Boards_[static_cast<size_t>(BoardIndex_)]) ? "K:Pin " : "";
 	Help_ = W >= 60 ? (bMail ? "N:Newer P:Older R:Reply " : "N:Newer P:Older R:Reply M:Mail author ") + Keep + "D:Delete B:Block !:Report Q:Back"
 					: (bMail ? "N P R:Reply " : "N P R:Reply M:Mail ") + Keep + (!bMail && !Keep.empty() ? "D:Del B ! Q" : "D:Del B !:Report Q");
+	if (Poll_ && !Poll_->Ended)
+	{
+		const std::string Last = std::to_string(Poll_->Choices.size());
+		Help_ = W >= 60 ? "1-" + Last + ":Vote  N P R:Reply M:Mail author " + Keep + "D:Delete B:Block !:Report Q:Back" : "1-" + Last + ":Vote N P R M " + (Keep.empty() ? "" : "K ") + "D B !:Report Q:Back";
+	}
 }
 
 void Session::DrawOnline()
@@ -2543,7 +2718,18 @@ void Session::DrawField()
 	const bool bFind = View_ == View::FindPlayer || bOffer;
 	const bool bName = View_ == View::SystemName || View_ == View::BoardName || bServer || bFind;
 	const bool bTrade = View_ == View::OfferItem || View_ == View::OfferPrice || View_ == View::FindOffer;
-	if (bTrade)
+	const bool bPoll = View_ == View::PollQuestion || View_ == View::PollChoice;
+	if (bPoll)
+	{
+		const bool bChoice = View_ == View::PollChoice;
+		Screen_.Put(1, 1, bChoice ? Encode(SubjectText_) : "Start a poll in " + Boards_[static_cast<size_t>(BoardIndex_)].Name, kLabel);
+		Screen_.Put(1, 3, !bChoice ? "What do you want to ask?" : NewChoices_.size() >= kMaxChoices ? "Press Enter to post it." : "Choice " + std::to_string(NewChoices_.size() + 1) + (NewChoices_.size() >= 2 ? " (or nothing, to post it):" : ":"), kNormal);
+		for (size_t i = 0; bChoice && i < NewChoices_.size() && 6 + static_cast<int>(i) < Screen_.Rows() - 2; ++i)
+		{
+			Screen_.Put(2, 6 + static_cast<int>(i), std::to_string(i + 1) + "  " + NewChoices_[i], kNormal);
+		}
+	}
+	else if (bTrade)
 	{
 		Screen_.Put(1, 1, View_ == View::FindOffer ? "Trade board" : View_ == View::OfferPrice ? TitleOf(Offer_) : Offer_.Wanted ? "Something you want" : "Something to sell", kLabel);
 		Screen_.Put(1, 3, View_ == View::FindOffer ? "Part of what it is called:" : View_ == View::OfferItem ? "What, and how much of it:" : Offer_.Wanted ? "What you give for it (or nothing):" : "What you ask for it (or nothing):", kNormal);
@@ -2553,7 +2739,7 @@ void Session::DrawField()
 		Screen_.Put(1, 1, bOffer ? (GiveId_ != 0 ? "Give it to a group" : "Offer your board") : bFind ? "Players" : bServer ? "The server's boards" : bName ? "Run the " + Host_.UserGroup.Name + " board" : WritingMail_ ? "Write private mail" : "Post to " + Boards_[static_cast<size_t>(BoardIndex_)].Name, kLabel);
 		Screen_.Put(1, 3, bOffer ? (GiveId_ != 0 ? "A player in that group:" : "Its leader (name, or number like #12):") : bFind ? "Part of a name, or a number like #12:" : bServer ? "Name of the board:" : View_ == View::SystemName ? "Name of your board on the network:" : bName ? "Name of the new board:" : bTo ? "To (name, or a number such as #12):" : "Subject:", kNormal);
 	}
-	const std::u32string& Field = bName || bTrade ? NameText_ : bTo ? ToText_ : SubjectText_;
+	const std::u32string& Field = bName || bTrade || bPoll ? NameText_ : bTo ? ToText_ : SubjectText_;
 	// Keep the end of the text in view.
 	const size_t Width = static_cast<size_t>(Screen_.Columns() - 3);
 	const size_t Start = Field.size() > Width ? Field.size() - Width : 0;

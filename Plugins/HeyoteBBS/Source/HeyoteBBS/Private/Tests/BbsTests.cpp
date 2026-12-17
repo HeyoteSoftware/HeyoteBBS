@@ -412,6 +412,88 @@ bool FBbsTradeTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsPollTest, "HeyoteBBS.Poll", Flags)
+bool FBbsPollTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const bbs::User Alex{T.Store.Login(TEXT("steam:1|char:alex"), TEXT("Alex")), "Alex"};
+	const bbs::User Twin{T.Store.Login(TEXT("steam:1|char:twin"), TEXT("Twin")), "Twin"};
+	const bbs::User Blake{T.Store.Login(TEXT("b"), TEXT("Blake")), "Blake"};
+	bbs::Session A(T.Store, MakeHost(), Alex, bbs::Device{"Terminal"});
+	Type(A, "b\nvWhere to hunt?\n");
+	TestTrue("First choice", Shows(A, "Poll: Where to hunt?") && Shows(A, "Choice 1:"));
+	Type(A, "North\n\n");
+	TestTrue("One isn't enough", Shows(A, "needs two choices"));
+	Type(A, "North\n");
+	TestTrue("Not twice", Shows(A, "You have that one already"));
+	for (int32 i = 0; i < 5; ++i)
+	{
+		A.Key(bbs::key::Back);
+	}
+	Type(A, "South\n");
+	TestTrue("Can be posted", Shows(A, "or nothing, to post it") && Shows(A, "2  South"));
+	Type(A, "\n");
+	TestTrue("Posted", Shows(A, "Posted. Open it to vote") && Shows(A, "Poll: Where to hunt?"));
+	const int64 General = T.Store.Boards(Alex.Id)[0].Id;
+	const int64 Id = T.Store.Messages(Alex.Id, General)[0].Id;
+
+	bbs::Session B(T.Store, MakeHost(), Blake, bbs::Device{"Tablet", 44, 20});
+	Type(B, "b\n\n");
+	TestTrue("No results before voting", Shows(B, "Press a number to vote") && Shows(B, "North") && Shows(B, "0 players have voted") && !Shows(B, "0%"));
+	Type(B, "3");
+	TestTrue("No such choice", T.Store.GetPoll(Blake.Id, Id)->Total() == 0);
+	Type(B, "2");
+	TestTrue("Voted", Shows(B, "Voted.") && Shows(B, ">2 South") && Shows(B, "100%") && Shows(B, "1 player has voted"));
+	Type(B, "1");
+	TestTrue("Changed, not added", Shows(B, ">1 North") && Shows(B, "1 player has voted"));
+
+	Type(A, "\n2");
+	TestTrue("Half each", Shows(A, "50%") && Shows(A, "2 players have voted"));
+	B.Refresh();
+	TestTrue("Others see it at once", Shows(B, "2 players have voted"));
+	TestTrue("Another character can change it", T.Store.Vote(Twin.Id, Id, 0) && T.Store.GetPoll(Alex.Id, Id)->Mine == 0);
+	TestEqual("But has no vote more", T.Store.GetPoll(Alex.Id, Id)->Total(), 2);
+	Type(B, "!!");
+	TestTrue("A report has the choices", T.Store.Reports().size() == 1 && T.Store.Reports()[0].Body == "1. North\n2. South");
+	TestFalse("Others aren't polls", T.Store.Post(Alex.Id, General, "Plain", "x") && T.Store.GetPoll(Alex.Id, T.Store.Messages(Alex.Id, General)[0].Id).has_value());
+
+	// On a tribe's board, visitors who can only read have no vote.
+	bbs::Host Host = MakeHost();
+	Host.GroupSystems = true;
+	const int64 Wolves = T.Store.CreateSystem("w", "Wolves");
+	T.Store.UpdateSystem(Wolves, "Wolves", bbs::Visitors::Read);
+	const int64 Den = T.Store.AddBoard(Wolves, "Den");
+	T.Store.Post(Alex.Id, Den, "Poll: War?", "1. Yes\n2. No", "w", {"Yes", "No"});
+	const int64 War = T.Store.Messages(Alex.Id, Den)[0].Id;
+	bbs::Session V(T.Store, Host, Blake, bbs::Device{"Terminal", 80, 25, {}, true, true, true, "w"});
+	Type(V, "b\n\n1");
+	TestTrue("Visitors can't", Shows(V, "Visitors can't vote here") && T.Store.GetPoll(Blake.Id, War)->Total() == 0);
+	Host.UserGroup = bbs::Group{"w", "Wolves", false};
+	bbs::Session M(T.Store, Host, Blake, bbs::Device{"Terminal", 80, 25, {}, true, true, true, "w"});
+	Type(M, "b\n\n1");
+	TestTrue("Members can", Shows(M, "Voted.") && T.Store.GetPoll(Blake.Id, War)->Total() == 1);
+
+	T.Store.ForgetPlayer(Blake.Id);
+	TestEqual("Forgotten", T.Store.GetPoll(Alex.Id, Id)->Total(), 1);
+	T.Store.DeleteMessage(Id);
+	TestFalse("Gone with the message", T.Store.GetPoll(Alex.Id, Id).has_value());
+
+	T.Store.Close();
+	FBbsLimits Limits;
+	Limits.PollDays = 0;
+	T.Open(Limits);
+	T.Store.Post(Alex.Id, General, "Poll: Late?", "1. Yes\n2. No", "", {"Yes", "No"});
+	TestFalse("Too late", T.Store.Vote(Alex.Id, T.Store.Messages(Alex.Id, General)[0].Id, 0));
+	bbs::Session L(T.Store, MakeHost(), Twin, bbs::Device{"Terminal"});
+	Type(L, "b\n\n1");
+	TestTrue("It says so", Shows(L, "This poll has ended") && Shows(L, "It ended") && Shows(L, "0%"));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsKeepTest, "HeyoteBBS.Keep", Flags)
 bool FBbsKeepTest::RunTest(const FString&)
 {
@@ -495,7 +577,7 @@ bool FBbsConfigTest::RunTest(const FString&)
 		FFileHelper::LoadFileToString(Text, *File);
 		return Text;
 	};
-	TestEqual("All are written to a new file", Settings->WriteMissingLimits(File), 14);
+	TestEqual("All are written to a new file", Settings->WriteMissingLimits(File), 15);
 	TestTrue("With what they are", Read().Contains(TEXT("[/Script/HeyoteBBS.BbsSettings]")) && Read().Contains(TEXT("MaxMailPerPlayer=77")) && Read().Contains(TEXT("MaxReportsPerHour=10")) && Read().Contains(FString(TEXT("SecondsBetweenMessages=10")) + LINE_TERMINATOR));
 	const FString Before = Read();
 	TestEqual("Not twice", Settings->WriteMissingLimits(File), 0);
@@ -503,7 +585,7 @@ bool FBbsConfigTest::RunTest(const FString&)
 
 	const FString Mine = TEXT("; Mine\n[/Script/HeyoteBBS.BbsSettings]\nSystemName=Caf\u00e9\nmaxmailperplayer = 5\n;MaxMessageLength=1\n\n[Other]\nMaxMessagesPerBoard=3\n");
 	FFileHelper::SaveStringToFile(Mine, *File, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-	TestEqual("Only what is missing", Settings->WriteMissingLimits(File), 13);
+	TestEqual("Only what is missing", Settings->WriteMissingLimits(File), 14);
 	const FString After = Read();
 	TestTrue("What was there stays", After.StartsWith(TEXT("; Mine\n[/Script/HeyoteBBS.BbsSettings]\nSystemName=Caf\u00e9\nmaxmailperplayer = 5\n;MaxMessageLength=1\n; ")) && After.EndsWith(TEXT("\n\n[Other]\nMaxMessagesPerBoard=3\n")));
 	// As Unreal reads it.

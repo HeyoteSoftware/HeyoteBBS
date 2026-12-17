@@ -271,6 +271,32 @@ struct Message
 	std::string Body;
 };
 
+// The choices of a post that is a poll.
+struct Poll
+{
+	struct Choice
+	{
+		std::string Text;
+		int Votes = 0;
+	};
+	std::vector<Choice> Choices;
+	// What this player chose, from 0. Less than 0 is nothing yet.
+	int Mine = -1;
+	int64_t EndsAt = 0;
+	bool Ended = false;
+	int Total() const
+	{
+		int Out = 0;
+		for (const Choice& C : Choices)
+		{
+			Out += C.Votes;
+		}
+		return Out;
+	}
+};
+constexpr size_t kMaxChoices = 8;
+constexpr int kMaxChoice = 28;
+
 // Something a player sells or wants, on the trade board. The players hand it over themselves, in the game.
 struct Offer
 {
@@ -297,7 +323,12 @@ public:
 	// Also marks it as read.
 	virtual std::optional<Message> Read(int64_t UserId, int64_t MessageId) = 0;
 	// GroupKey is the group that the player is in now, if any. The limits treat a player without one as a group.
-	virtual bool Post(int64_t UserId, int64_t BoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey = {}) = 0;
+	// With Choices it is a poll.
+	virtual bool Post(int64_t UserId, int64_t BoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey = {}, const std::vector<std::string>& Choices = {}) = 0;
+	// Nothing if the message isn't a poll.
+	virtual std::optional<Poll> GetPoll(int64_t UserId, int64_t MessageId) = 0;
+	// One for each account, in place of any they had. False if it has ended or is gone.
+	virtual bool Vote(int64_t UserId, int64_t MessageId, int Choice) = 0;
 	// How many times the group has posted in the last hour to boards that it doesn't host.
 	virtual int RecentPosts(int64_t UserId, const std::string& GroupKey) = 0;
 	virtual bool DeleteMessage(int64_t MessageId) = 0;
@@ -458,7 +489,7 @@ public:
 private:
 	enum class View { Main, Boards, Messages, Read, Mailbox, ReadMail, Online, To, Subject, Body, Network, Manage, Carry, SystemName, BoardName, Members, MemberRights, Look,
 		Staff, Reports, OneReport, Players, OnePlayer, FindPlayer, Log, ServerBoards, ServerBoard, Move, OfferTo, GroupBoards,
-		Trade, OneOffer, OfferItem, OfferPrice, FindOffer };
+		Trade, OneOffer, OfferItem, OfferPrice, FindOffer, PollQuestion, PollChoice };
 	static bool IsField(View V);
 	struct Line { size_t Start; size_t End; };
 	struct MenuItem { char32_t Key; std::string Text; int New; };
@@ -574,6 +605,13 @@ private:
 	bool IsMember(const System& S) const { return !S.GroupKey.empty() && S.GroupKey == Host_.UserGroup.Key; }
 	bool CanEnter(const System& S) const;
 	bool CanPost(const Board& B);
+	bool CanVote() const;
+	// Why this player can't post on the open board now. Empty if they can.
+	std::string PostRefusal();
+	void StartPoll();
+	void PollEntered(const std::string& Text);
+	void Vote(int Choice);
+	void DrawPoll();
 	bool CanDelete(const Board& B);
 	// This player's rights on their own group's system. Asked every time, so a right that is taken away is gone at once.
 	int OwnRights();
@@ -691,6 +729,10 @@ private:
 	std::vector<Message> Items_;
 	int ItemIndex_ = 0;
 	Message Current_;
+	// The choices of Current_, if it is a poll.
+	std::optional<Poll> Poll_;
+	// Those of the poll being written.
+	std::vector<std::string> NewChoices_;
 	int Scroll_ = 0;
 
 	// What is being written.

@@ -9,7 +9,7 @@
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 
-static constexpr int32 SchemaVersion = 10;
+static constexpr int32 SchemaVersion = 11;
 
 static FString ToFString(const std::string& S)
 {
@@ -237,6 +237,21 @@ bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArra
 		bOk = bOk && Db.Execute(TEXT("CREATE TABLE offers(id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER NOT NULL, wanted INTEGER NOT NULL, item TEXT NOT NULL, price TEXT NOT NULL, "
 									 "posted_at INTEGER NOT NULL, ends_at INTEGER NOT NULL)"));
 		bOk = bOk && Db.Execute(TEXT("CREATE INDEX offers_player ON offers(player_id)"));
+	}
+	if (Version < 11)
+	{
+		static const TCHAR* Changes[] = {
+			TEXT("CREATE TABLE polls(message_id INTEGER PRIMARY KEY, ends_at INTEGER NOT NULL)"),
+			TEXT("CREATE TABLE poll_choices(message_id INTEGER NOT NULL, choice INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY(message_id, choice)) WITHOUT ROWID"),
+			TEXT("CREATE TABLE poll_votes(message_id INTEGER NOT NULL, account TEXT NOT NULL, choice INTEGER NOT NULL, PRIMARY KEY(message_id, account)) WITHOUT ROWID"),
+			// However the message goes.
+			TEXT("CREATE TRIGGER poll_gone AFTER DELETE ON messages BEGIN DELETE FROM polls WHERE message_id = OLD.id; DELETE FROM poll_choices WHERE message_id = OLD.id; "
+				 "DELETE FROM poll_votes WHERE message_id = OLD.id; END"),
+		};
+		for (const TCHAR* Sql : Changes)
+		{
+			bOk = bOk && Db.Execute(Sql);
+		}
 		bOk = bOk && Db.SetUserVersion(SchemaVersion);
 	}
 	bOk = bOk && Run(TEXT("DELETE FROM offers WHERE ends_at <= ?"), Now());
@@ -318,6 +333,34 @@ void FBbsStore::MarkSeen(int64 PlayerId, bool bMail, bool bPosts)
 	}
 }
 
+std::optional<bbs::Poll> FBbsStore::GetPoll(int64_t UserId, int64_t MessageId)
+{
+	std::optional<bbs::Poll> Out;
+	Query(TEXT("SELECT p.ends_at, p.ends_at <= ?, IFNULL((SELECT v.choice FROM poll_votes v JOIN players a ON a.account = v.account WHERE v.message_id = p.message_id AND a.id = ?), -1) FROM polls p WHERE p.message_id = ?"),
+		  [&Out](const FSQLitePreparedStatement& Row) {
+			  Out.emplace();
+			  Out->EndsAt = GetInt(Row, 0);
+			  Out->Ended = GetInt(Row, 1) != 0;
+			  Out->Mine = static_cast<int>(GetInt(Row, 2));
+		  },
+		  Now(), int64(UserId), int64(MessageId));
+	if (Out)
+	{
+		Query(TEXT("SELECT c.text, COUNT(v.account) FROM poll_choices c LEFT JOIN poll_votes v ON v.message_id = c.message_id AND v.choice = c.choice WHERE c.message_id = ? GROUP BY c.choice ORDER BY c.choice"),
+			  [&Out](const FSQLitePreparedStatement& Row) { Out->Choices.push_back({GetText(Row, 0), static_cast<int>(GetInt(Row, 1))}); }, int64(MessageId));
+	}
+	return Out;
+}
+
+bool FBbsStore::Vote(int64_t UserId, int64_t MessageId, int Choice)
+{
+	bool bVoted = false;
+	Query(TEXT("INSERT OR REPLACE INTO poll_votes(message_id, account, choice) SELECT c.message_id, a.account, c.choice FROM poll_choices c JOIN polls p ON p.message_id = c.message_id JOIN players a ON a.id = ? "
+			   "WHERE c.message_id = ? AND c.choice = ? AND p.ends_at > ? RETURNING choice"),
+		  [&bVoted](const FSQLitePreparedStatement&) { bVoted = true; }, int64(UserId), int64(MessageId), int32(Choice), Now());
+	return bVoted;
+}
+
 std::vector<bbs::Offer> FBbsStore::Offers(int64_t UserId)
 {
 	std::vector<bbs::Offer> Out;
@@ -379,6 +422,7 @@ bool FBbsStore::ForgetPlayer(int64 PlayerId)
 	bOk = bOk && Run(TEXT("DELETE FROM mail WHERE from_id = ? OR to_id = ?"), PlayerId, PlayerId);
 	bOk = bOk && Run(TEXT("DELETE FROM blocks WHERE player_id = ? OR other_id = ?"), PlayerId, PlayerId);
 	bOk = bOk && Run(TEXT("DELETE FROM rights WHERE player_id = ?"), PlayerId);
+	bOk = bOk && Run(TEXT("DELETE FROM poll_votes WHERE account = (SELECT account FROM players WHERE id = ?)"), PlayerId);
 	bOk = bOk && Run(TEXT("DELETE FROM offers WHERE player_id = ?"), PlayerId);
 	bOk = bOk && Run(TEXT("UPDATE systems SET idle = '', idle_by = 0 WHERE idle_by = ?"), PlayerId);
 	bOk = bOk && Run(TEXT("UPDATE systems SET leader_id = 0 WHERE leader_id = ?"), PlayerId);
@@ -726,7 +770,7 @@ bool FBbsStore::DropOldMessages(int64 InBoardId, int64 NewId, const FString& Pos
 	return true;
 }
 
-bool FBbsStore::Post(int64_t UserId, int64_t InBoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey)
+bool FBbsStore::Post(int64_t UserId, int64_t InBoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey, const std::vector<std::string>& Choices)
 {
 	const FString Payer = CountsFor(UserId, GroupKey);
 	int64 NewId = 0;
@@ -740,6 +784,14 @@ bool FBbsStore::Post(int64_t UserId, int64_t InBoardId, const std::string& Subje
 	bOk = bOk && Run(TEXT("INSERT INTO recent_posts(counts_for, posted_at) SELECT ?, ? FROM boards b JOIN systems s ON s.id = b.system_id "
 						  "WHERE b.id = ? AND 'group:' || IFNULL(s.group_key, '') <> ?"),
 					 Payer, Now(), int64(InBoardId), Payer);
+	if (!Choices.empty())
+	{
+		bOk = bOk && Run(TEXT("INSERT INTO polls(message_id, ends_at) VALUES(?, ?)"), NewId, Now() + int64(Limits.PollDays) * 86400);
+		for (size_t i = 0; i < Choices.size(); ++i)
+		{
+			bOk = bOk && Run(TEXT("INSERT INTO poll_choices(message_id, choice, text) VALUES(?, ?, IFNULL(?, ''))"), NewId, static_cast<int32>(i), ToFString(Choices[i]));
+		}
+	}
 	bOk = bOk && DropOldMessages(InBoardId, NewId, Payer);
 	return Db.Execute(bOk ? TEXT("COMMIT") : TEXT("ROLLBACK")) && bOk;
 }

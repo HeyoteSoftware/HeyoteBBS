@@ -23,6 +23,7 @@ struct FBbsLimits
 	/** On the trade board, by each account. 0 is none at all. */
 	int32 OffersPerPlayer = 5;
 	int32 OfferDays = 7;
+	int32 PollDays = 7;
 };
 
 /** The board's database. Only the server has one. */
@@ -79,7 +80,9 @@ public:
 	virtual void SetCarried(int64_t SystemId, int64_t InBoardId, bool bCarried) override;
 	virtual std::vector<bbs::Message> Messages(int64_t UserId, int64_t InBoardId) override;
 	virtual std::optional<bbs::Message> Read(int64_t UserId, int64_t MessageId) override;
-	virtual bool Post(int64_t UserId, int64_t InBoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey = {}) override;
+	virtual bool Post(int64_t UserId, int64_t InBoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey = {}, const std::vector<std::string>& Choices = {}) override;
+	virtual std::optional<bbs::Poll> GetPoll(int64_t UserId, int64_t MessageId) override;
+	virtual bool Vote(int64_t UserId, int64_t MessageId, int Choice) override;
 	virtual int RecentPosts(int64_t UserId, const std::string& GroupKey) override;
 	virtual bool DeleteMessage(int64_t MessageId) override;
 	virtual bool SetPinned(int64_t MessageId, bool bPinned) override;

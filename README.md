@@ -66,6 +66,14 @@ The bottom line of the screen always shows the keys. The main ones:
 - A picture that was opened in a Windows text editor has the wrong letters in it, and those are put right.
 - Pictures don't move. Each is shown as it looks at the end.
 
+## Polls
+
+Press **V** in a board's list of messages to start one: type the question, then two to eight choices, then Enter on an empty line. It stands on the board like any other message, so it can be pinned, answered, reported and deleted.
+
+Open it and press a number to vote. The results show once you have voted, and change while you watch. Each account has one vote, whatever character is being played, and can change it until the poll ends after `PollDays`, which is 7.
+
+Whoever can post on a board can vote there. On a read-only board everyone can, so it suits announcements. On a group's board, visitors who may only read have no vote. The board never shows who voted for what, but it is in the server's database.
+
 ## The trade board
 
 **T** on the main menu. One list for the whole server, whatever board a player is connected to:
@@ -108,6 +116,7 @@ So that one tribe can't drown out the others. All of these are in the settings. 
 | `MaxReportsPerHour` | 10 | What each account can report to the moderators. 0 is no limit. |
 | `MaxOffersPerPlayer` | 5 | What each account can have on the trade board at a time. 0 is no trade board. |
 | `OfferDays` | 7 | Days that an offer stays there, 1 to 365 |
+| `PollDays` | 7 | Days that players can vote in a poll, 1 to 365 |
 
 **They are all in the config file.** When the board opens, limits that the file doesn't have yet are added to it with their defaults, and what is there is never changed. In the editor that is the project's `DefaultGame.ini`. For a packaged server it is its own `Game.ini`, in `Saved/Config`, which counts over what the game came with. Changes there take effect when the server restarts. A value that can't work, such as a message length of -1, is raised or lowered to the nearest that does.
 

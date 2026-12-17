@@ -167,6 +167,17 @@ try {
     Wait-Player $kit 'kit'
     $server.Kill(); $server.WaitForExit()
 
+    # Uma starts a poll and votes, and sees Vic's vote come in from a tablet.
+    $server = Start-Server 'server13'
+    $uma = Start-Player 'uma' 'Uma' 'uma' ('wait 1;walk Dock terminal;wait 1;use;expect Station Net;type b;key 1;type vWhere to hunt?;key 1;type North;key 1;type South;key 1;key 1;expect Posted;' +
+        "key 1;type 1;expect 1 player has voted;wait 30;expect 2 players have voted;expect 50%;screen;$(Shot 'poll')type qqqq;closed;quit")
+    for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\uma.log") -and (Select-String -Path "$out\uma.log" -Pattern 'SCRIPT saw: 1 player' -Quiet)); $i++) { Start-Sleep 1 }
+    $vic = Start-Player 'vic' 'Vic' 'vic' ("wait 1;walk Tablet B;wait 1;use;expect picked up;tablet;expect Station Net;type b;key 1;expect Poll;key 1;expect Press a number;type 2;expect 2 players have voted;screen;" +
+        "$(Shot 'poll_tablet')type qqqq;closed;quit")
+    Wait-Player $uma 'uma'
+    Wait-Player $vic 'vic'
+    $server.Kill(); $server.WaitForExit()
+
     # The server goes back to the first backup, from before that and without Alex's long post.
     $backup = (Get-ChildItem "$out\Backups\board-*-daily.sqlite" | Sort-Object Name | Select-Object -First 1).Name
     $server = Start-Server 'server10' "`"-ExecCmds=Bbs.Restore $backup`""

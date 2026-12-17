@@ -204,6 +204,10 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 1, ClampMax = 365, Units = "days"))
 	int32 OfferDays = 7;
 
+	/** How long players can vote in a poll. */
+	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 1, ClampMax = 365, Units = "days"))
+	int32 PollDays = 7;
+
 	/** How long a player must wait between messages. */
 	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 0, Units = "s"))
 	float SecondsBetweenMessages = 10.f;
