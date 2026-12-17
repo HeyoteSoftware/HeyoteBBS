@@ -96,9 +96,10 @@ FString UBbsSubsystem::GetLastBackup() const
 void UBbsSubsystem::DoDailyWork()
 {
 	const int32 Keep = GetDefault<UBbsSettings>()->BackupsToKeep;
-	if (Store && Keep > 0 && BbsBackup::IsDue(GetDatabasePath()))
+	if (Store && Keep > 0 && BbsBackup::IsDue(GetDatabasePath()) && BbsBackup::Make(*Store, GetDatabasePath(), TEXT("daily"), Keep, Restoring).IsEmpty())
 	{
-		BbsBackup::Make(*Store, GetDatabasePath(), TEXT("daily"), Keep, Restoring);
+		// Nothing is deleted without a backup. It tries again later.
+		return;
 	}
 	if (Store)
 	{

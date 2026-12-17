@@ -60,6 +60,8 @@ try {
         'type b;key 1;type pWater;key 1;type Who has water filters?;key 13;expect Posted;screen;type qqo;expect Blake;type qmw;wait 6;' +
         'type blake;key 1;type Meet me;key 1;type At the dock, 18:00.;key 13;expect Sent to Blake;' +
         "expect new mail from Blake;type q;type m;type n;expect See you there;screen;$(Shot 'terminal_mail')type qqq;closed;quit")
+    # The first one to log in is player 1, who is made the sysop below. That has to be Alex.
+    for ($i = 0; $i -lt 100 -and -not (Select-String -Path "$out\server1.log" -Pattern 'Alex #1 logged in' -Quiet); $i++) { Start-Sleep 1 }
     $blake = Start-Player 'blake1' 'Blake' 'blake' ("wait 1;walk Tablet B;wait 1;$(Shot 'tablet_world')use;expect picked up;turn 90;wait 1;$(Shot 'tablet_held')tablet;expect Station Net;" +
         "expect new mail from Alex;type b;key 1;type n;expect water filters;screen;$(Shot 'tablet_post')type qqqm;type n;expect 18:00;" +
         'type rSee you there.;key 13;expect Sent to Alex;type qq;closed;drop;wait 1;quit')
@@ -122,7 +124,7 @@ try {
         "key 1;key 1;expect Reported by Blake;screen;$(Shot 'report')type dd;expect Deleted;type q;key 5;key 1;type fcasey;key 1;key 1;expect Mute for an hour;key 5;key 5;key 5;key 5;key 5;key 1;" +
         "expect again: Ban for a day;key 1;expect Banned until;screen;$(Shot 'ban')type qq;key 5;key 1;expect Ban for a day;screen;$(Shot 'staff_log')type qqq;closed;quit")
     for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\sysop.log") -and (Select-String -Path "$out\sysop.log" -Pattern 'SCRIPT saw: Sysop' -Quiet)); $i++) { Start-Sleep 1 }
-    $reporter = Start-Player 'reporter' 'Blake' 'blake' 'wait 1;walk Window terminal;use;expect Station Net;type b;key 1;key 1;expect Visit my site;type !;expect again to report;type !;expect Thank you;screen;type qqqq;closed;quit'
+    $reporter = Start-Player 'reporter' 'Blake' 'blake' 'wait 1;walk Window terminal;wait 1;use;expect Station Net;type b;key 1;key 1;expect Visit my site;type !;expect again to report;type !;expect Thank you;screen;type qqqq;closed;quit'
     Wait-Player $reporter 'reporter'
     Wait-Player $sysop 'sysop'
     Wait-Player $troll 'troll'

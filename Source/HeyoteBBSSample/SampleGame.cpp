@@ -16,6 +16,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/PlayerState.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/App.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Modules/ModuleManager.h"
@@ -198,7 +199,8 @@ void ASamplePlayerController::PlayerTick(float DeltaTime)
 	}
 	if (Script.Num() > 0 && GetPawn())
 	{
-		RunScript(DeltaTime);
+		// Not DeltaTime: faster than 2000 frames a second, the world's clock runs ahead of the real one.
+		RunScript(FApp::GetDeltaTime());
 	}
 }
 

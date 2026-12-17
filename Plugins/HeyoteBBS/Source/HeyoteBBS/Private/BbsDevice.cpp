@@ -200,7 +200,7 @@ void ABbsDevice::DrawIdle()
 		return;
 	}
 	Idle->Reset(IdleColumns, IdleRows);
-	const auto Center = [this](int32 Y, const FString& Text, uint8 Attr) { Idle->Put((IdleColumns - Text.Len()) / 2, Y, Text.Left(IdleColumns), Attr); };
+	const auto Center = [this](int32 Y, const FString& Text, uint8 Attr) { Idle->Put(FMath::Max(0, (IdleColumns - Text.Len()) / 2), Y, Text.Left(IdleColumns), Attr); };
 	Center(IdleRows / 2 - 2, Sign.Name, Sign.Color == 0 ? 15 : bbs::GetGlow(Sign.Color).Text);
 	Center(IdleRows / 2 - 1, DeviceName, Sign.Color2 < bbs::kGlowCount ? bbs::GetGlow(Sign.Color2).Text : 8);
 	Center(IdleRows / 2 + 1, bInUse ? TEXT("IN USE") : TEXT("READY"), bInUse ? 14 : 10);

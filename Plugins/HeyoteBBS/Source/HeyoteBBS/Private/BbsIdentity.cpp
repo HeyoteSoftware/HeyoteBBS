@@ -4,7 +4,6 @@
 
 #include "HeyoteBBSLog.h"
 #include "Misc/CommandLine.h"
-#include "Misc/FileHelper.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
@@ -110,6 +109,11 @@ int32 UBbsSettings::WriteMissingLimits(const FString& ConfigFile) const
 		{
 			FString Value;
 			Property->ExportTextItem_InContainer(Value, this, nullptr, nullptr, PPF_None);
+			if (const FFloatProperty* Float = CastField<FFloatProperty>(Property))
+			{
+				// 10, not 10.000000.
+				Value = FString::SanitizeFloat(Float->GetPropertyValue_InContainer(this), 0);
+			}
 			Missing.Add(FString::Printf(TEXT("; %s"), Limit.About));
 			Missing.Add(FString::Printf(TEXT("%s=%s"), Limit.Name, *Value));
 		}

@@ -333,13 +333,14 @@ bool FBbsConfigTest::RunTest(const FString&)
 	IFileManager::Get().Delete(*File);
 	UBbsSettings* Settings = NewObject<UBbsSettings>();
 	Settings->MaxMailPerPlayer = 77;
+	Settings->SecondsBetweenMessages = 10.f;
 	const auto Read = [&File] {
 		FString Text;
 		FFileHelper::LoadFileToString(Text, *File);
 		return Text;
 	};
 	TestEqual("All are written to a new file", Settings->WriteMissingLimits(File), 12);
-	TestTrue("With what they are", Read().Contains(TEXT("[/Script/HeyoteBBS.BbsSettings]")) && Read().Contains(TEXT("MaxMailPerPlayer=77")) && Read().Contains(TEXT("MaxReportsPerHour=10")));
+	TestTrue("With what they are", Read().Contains(TEXT("[/Script/HeyoteBBS.BbsSettings]")) && Read().Contains(TEXT("MaxMailPerPlayer=77")) && Read().Contains(TEXT("MaxReportsPerHour=10")) && Read().Contains(FString(TEXT("SecondsBetweenMessages=10")) + LINE_TERMINATOR));
 	const FString Before = Read();
 	TestEqual("Not twice", Settings->WriteMissingLimits(File), 0);
 	TestEqual("Nothing changed", Read(), Before);
@@ -1368,6 +1369,12 @@ bool FBbsMoveTest::RunTest(const FString&)
 	TestTrue("Closes", Shows(*Sysop, "closed") && !T.Store.GetSystem(Bears));
 	Type(*Sysop, "cc");
 	TestTrue("Reopens", T.Store.SystemOfGroup("b")->Id == Bears);
+	// Closed by its leader while the sysop looks at the list.
+	T.Store.CloseSystem(Bears);
+	Type(*Sysop, "c");
+	TestTrue("Looks again first", Shows(*Sysop, "That has changed") && !T.Store.GetSystem(Bears));
+	Type(*Sysop, "cc");
+	TestTrue("Then reopens it", T.Store.SystemOfGroup("b")->Id == Bears);
 	Type(*Sysop, "gBoss\n");
 	TestTrue("Not to somebody with no group", Shows(*Sysop, "isn't in a group"));
 	for (int32 i = 0; i < 5; ++i) { Sysop->Key(bbs::key::Back); }

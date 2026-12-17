@@ -491,7 +491,15 @@ void Session::Open(View V)
 	else if (V == View::Network)
 	{
 		Systems_ = Store_.Systems();
-		Systems_.front().Name = Host_.SystemName;
+		if (Systems_.empty())
+		{
+			// The database can't be read now. There is always the one they are on.
+			Systems_.push_back(System_);
+		}
+		if (Systems_.front().Id == kMainSystem)
+		{
+			Systems_.front().Name = Host_.SystemName;
+		}
 		Selected_ = 0;
 	}
 	else if (V == View::Manage || V == View::Carry)
@@ -501,7 +509,8 @@ void Session::Open(View V)
 		NetworkBoards_.clear();
 		if (Own_)
 		{
-			OwnBoards_ = Store_.Boards(User_.Id, Own_->Id);
+			// For nobody, or the messages by players that this one has blocked wouldn't count.
+			OwnBoards_ = Store_.Boards(0, Own_->Id);
 			std::erase_if(OwnBoards_, [this](const Board& B) { return B.SystemId != Own_->Id; });
 			NetworkBoards_ = Store_.NetworkBoards(Own_->Id);
 		}
@@ -1267,7 +1276,7 @@ void Session::KeyField(char32_t K)
 	const bool bOffer = View_ == View::OfferTo;
 	const bool bFind = View_ == View::FindPlayer || bOffer;
 	std::u32string& Field = bName || bFind ? NameText_ : bTo ? ToText_ : SubjectText_;
-	const int Max = bName ? 24 : bTo ? 40 : Host_.MaxSubject;
+	const int Max = bName ? 24 : bTo || bFind ? 40 : Host_.MaxSubject;
 	if (K == key::Escape)
 	{
 		Open(bOffer ? (GiveId_ != 0 ? View::GroupBoards : View::Move) : bFind ? View::Players : View_ == View::ServerBoard ? View::ServerBoards : bName ? View::Manage : WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
@@ -2361,17 +2370,20 @@ void Session::DrawBody()
 	const std::string Where = WritingIdle_ ? "Idle screen of " + Look_.Name : WritingMail_ ? "To " + NameAndNumber(To_.Name, To_.Id) : "Post to " + Boards_[static_cast<size_t>(BoardIndex_)].Name;
 	Screen_.Put(1, 1, Preview_ ? "How it will look" : Where, kLabel);
 	Screen_.Put(1, 2, SubjectText_, kBright);
-	if (const Screen Idle = DrawIdle(Encode(BodyText_), Device_.Name, false); Preview_ && WritingIdle_ && Idle.Columns() <= W && Idle.Rows() <= Screen_.Rows() - 5)
+	if (Preview_ && WritingIdle_)
 	{
-		for (int Y = 0; Y < Idle.Rows(); ++Y)
+		if (const Screen Idle = DrawIdle(Encode(BodyText_), Device_.Name, false); Idle.Columns() <= W && Idle.Rows() <= Screen_.Rows() - 5)
 		{
-			for (int X = 0; X < Idle.Columns(); ++X)
+			for (int Y = 0; Y < Idle.Rows(); ++Y)
 			{
-				Screen_.Put((W - Idle.Columns()) / 2 + X, 3 + Y, std::u32string(1, Idle.At(X, Y).Ch), Idle.At(X, Y).Attr);
+				for (int X = 0; X < Idle.Columns(); ++X)
+				{
+					Screen_.Put((W - Idle.Columns()) / 2 + X, 3 + Y, std::u32string(1, Idle.At(X, Y).Ch), Idle.At(X, Y).Attr);
+				}
 			}
+			Help_ = "F2:Save  Esc:Keep writing";
+			return;
 		}
-		Help_ = "F2:Save  Esc:Keep writing";
-		return;
 	}
 	if (Preview_)
 	{
@@ -3235,6 +3247,14 @@ void Session::KeyGroupBoards(char32_t K)
 	}
 	const GroupBoard B = GroupBoards_[static_cast<size_t>(Selected_)];
 	const int64_t Id = B.Info.Id;
+	// As things are now, not when the list was made.
+	const std::vector<GroupBoard> Now = Store_.GroupBoards(false);
+	if (std::none_of(Now.begin(), Now.end(), [&B, Id](const GroupBoard& G) { return G.Info.Id == Id && (G.ClosedAt != 0) == (B.ClosedAt != 0) && G.Info.GroupKey == B.Info.GroupKey; }))
+	{
+		Open(View::GroupBoards);
+		Say("That has changed. Look again.", true);
+		return;
+	}
 	if (C == U'g')
 	{
 		GiveId_ = Id;
