@@ -247,6 +247,8 @@ struct Board
 	int64_t SystemId = kMainSystem;
 	std::string SystemName;
 	bool Shared = false;
+	// Only for the group that hosts it, whatever its visitors may do. It can't be shared.
+	bool MembersOnly = false;
 	// Only filled in by NetworkBoards.
 	bool Carried = false;
 	std::string Tag;
@@ -390,6 +392,10 @@ public:
 	virtual bool SetComing(int64_t UserId, int64_t EventId, bool Coming) = 0;
 	virtual std::vector<User> Coming(int64_t EventId) = 0;
 
+	// Whether a group gets a post each day about what happened to it.
+	virtual bool LogReports(int64_t SystemId) = 0;
+	virtual void SetLogReports(int64_t SystemId, bool On) = 0;
+
 	// No light and no sound for new messages.
 	virtual bool IsSilent(int64_t UserId) = 0;
 	virtual void SetSilent(int64_t UserId, bool Silent) = 0;
@@ -458,6 +464,8 @@ struct Host
 	int MaxIdle = 2000;
 	// For each player. 0 is no trade board.
 	int MaxOffers = 5;
+	// The game tells what happens to groups.
+	bool HasGroupLog = false;
 	// On each calendar. 0 is no calendar.
 	int MaxEvents = 20;
 	std::function<std::vector<User>()> Online;

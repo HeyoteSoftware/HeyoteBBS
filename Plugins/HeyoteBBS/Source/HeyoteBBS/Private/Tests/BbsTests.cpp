@@ -601,6 +601,112 @@ bool FBbsCalendarTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsGroupLogTest, "HeyoteBBS.GroupLog", Flags)
+bool FBbsGroupLogTest::RunTest(const FString&)
+{
+	const bbs::GroupLine Rex = bbs::ReadLogLine("Day 12, 03:04:05: <RichColor Color=\"1, 0, 0, 1\">Your Rex - Lvl 150 was killed by a Raptor - Lvl 20!</>");
+	TestTrue("Without the time and colors", Rex.Text == "Your Rex - Lvl 150 was killed by a Raptor - Lvl 20!" && Rex.Kind == bbs::LogKind::Death);
+	TestTrue("Kinds", bbs::ReadLogLine("Your Stone Wall was destroyed!").Kind == bbs::LogKind::Destroyed && bbs::ReadLogLine("Alex Tamed a Dodo - Lvl 5").Kind == bbs::LogKind::Tame &&
+						  bbs::ReadLogLine("Alex was added to the Tribe").Kind == bbs::LogKind::Other);
+	TestTrue("Not a time", bbs::ReadLogLine("Day of doom").Text == "Day of doom" && bbs::ReadLogLine(" \x1b[31m\n").Text == "[31m" && bbs::ReadLogLine("Day 1: ").Text.empty());
+	std::vector<bbs::GroupLine> Many;
+	for (int32 i = 0; i < 100; ++i)
+	{
+		Many.push_back({bbs::LogKind::Destroyed, "Wall number " + std::to_string(i), 1});
+	}
+	Many.push_back({bbs::LogKind::Death, "Alex died", 2});
+	const std::string Long = bbs::WriteLogReport(Many, 500);
+	TestTrue("Short enough, and says what is missing", Long.size() <= 500 && Long.starts_with("Deaths: 2\n  Alex died (2 times)\n\nDestroyed: 100\n") && Long.find(" more\n") != std::string::npos);
+
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const bbs::User Alex{T.Store.Login(TEXT("a"), TEXT("Alex")), "Alex"};
+	const bbs::User Blake{T.Store.Login(TEXT("b"), TEXT("Blake")), "Blake"};
+	const bbs::User Sam{T.Store.Login(TEXT("s"), TEXT("Sam"), bbs::level::Sysop), "Sam"};
+	bbs::Host Host = MakeHost();
+	Host.GroupSystems = true;
+	Host.HasGroupLog = true;
+	const int64 Wolves = T.Store.CreateSystem("w", "Wolves");
+	T.Store.AddBoard(Wolves, "General");
+	// Even where visitors may do everything.
+	T.Store.UpdateSystem(Wolves, "Wolves", bbs::Visitors::Post);
+	bbs::Host Leads = Host;
+	Leads.UserGroup = bbs::Group{"w", "Wolves", true};
+	T.Store.SetGroup(Alex.Id, Leads.UserGroup);
+
+	const int64 Now = FDateTime::UtcNow().ToUnixTimestamp();
+	const int64 Today = Now / 86400;
+	TestFalse("Nothing told yet", T.Store.HasGroupLog());
+	for (int32 i = 0; i < 3; ++i)
+	{
+		T.Store.AddLog(TEXT("w"), Rex, Now - 86400);
+	}
+	T.Store.AddLog(TEXT("w"), bbs::ReadLogLine("Alex Tamed a Dodo"), Now - 86400);
+	T.Store.AddLog(TEXT("w"), bbs::ReadLogLine("Alex Tamed a Raptor"), Now);
+	T.Store.AddLog(TEXT("nobody"), Rex, Now - 86400);
+	TestTrue("Told", T.Store.HasGroupLog());
+	TestEqual("One post", T.Store.WriteLogReports(Today, 4000), 1);
+	TestEqual("Only once", T.Store.WriteLogReports(Today, 4000), 0);
+	const std::vector<bbs::Board> Own = T.Store.Boards(Alex.Id, Wolves);
+	if (!TestTrue("Its own board", Own.size() == 2 && Own[1].Name == "Tribe log" && Own[1].MembersOnly && Own[1].ReadOnly && Own[1].Unread == 1))
+	{
+		return false;
+	}
+	TestEqual("The light tells", T.Store.NewPosts(Alex.Id, Wolves), 1);
+
+	bbs::Device Device{"Terminal", 80, 25, {}, true, true, true, "w"};
+	bbs::Session A(T.Store, Leads, Alex, Device);
+	Type(A, "b");
+	A.Key(bbs::key::Down);
+	Type(A, "\n\n");
+	TestTrue("Members read it", Shows(A, "What happened on") && Shows(A, "Deaths: 3") && Shows(A, "(3 times)") && Shows(A, "Tamed: 1") && !Shows(A, "Raptor\n"));
+	Type(A, "m");
+	TestTrue("No mail to it", Shows(A, "There is nobody to write to"));
+
+	// Nobody else, also not the staff, and not a member who has left.
+	TestEqual("Visitors don't", static_cast<int32>(T.Store.Boards(Blake.Id, Wolves).size()), 1);
+	TestEqual("Nor the sysop", static_cast<int32>(T.Store.Boards(Sam.Id, Wolves).size()), 1);
+	bbs::Session V(T.Store, Host, Blake, Device);
+	Type(V, "b");
+	TestTrue("Not in the list", Shows(V, "General") && !Shows(V, "Tribe log"));
+	T.Store.UpdateBoard(Own[1].Id, true, true);
+	TestTrue("Can't be shared", T.Store.NetworkBoards(1).empty());
+	T.Store.SetCarried(1, Own[1].Id, true);
+	TestEqual("Nor carried", static_cast<int32>(T.Store.Boards(Blake.Id, 1).size()), 2);
+	T.Store.SetGroup(Alex.Id, bbs::Group{});
+	TestEqual("Left", static_cast<int32>(T.Store.Boards(Alex.Id, Wolves).size()), 1);
+	T.Store.SetGroup(Alex.Id, Leads.UserGroup);
+	TestTrue("Not a player", T.Store.FindUsers("The log").empty() && T.Store.Players("The log").empty());
+
+	// Late news is for the next report, so that each day has one.
+	T.Store.AddLog(TEXT("w"), bbs::ReadLogLine("Late Dodo died"), Now - 86400);
+	TestEqual("Still one", T.Store.WriteLogReports(Today, 4000), 0);
+	TestEqual("The next day", T.Store.WriteLogReports(Today + 1, 4000), 1);
+	const int64 Second = T.Store.Messages(Alex.Id, Own[1].Id)[0].Id;
+	const auto Post = T.Store.Read(Alex.Id, Second);
+	TestTrue("Both", Post && Post->Body.find("Late Dodo") != std::string::npos && Post->Body.find("Raptor") != std::string::npos);
+
+	// The leader turns them off and on.
+	bbs::Session M(T.Store, Leads, Alex, Device);
+	Type(M, "r");
+	TestTrue("Offered", Shows(M, "L:Stop reports"));
+	Type(M, "l");
+	TestTrue("Off", Shows(M, "No more posts") && !T.Store.LogReports(Wolves));
+	T.Store.AddLog(TEXT("w"), Rex, Now);
+	TestEqual("None", T.Store.WriteLogReports(Today + 5, 4000), 0);
+	Type(M, "l");
+	T.Store.AddLog(TEXT("w"), Rex, Now);
+	TestEqual("On again", T.Store.WriteLogReports(Today + 5, 4000), 1);
+	TestEqual("On the same board", static_cast<int32>(T.Store.Boards(Alex.Id, Wolves).size()), 2);
+	T.Store.DeleteBoard(Own[1].Id);
+	T.Store.AddLog(TEXT("w"), Rex, Now);
+	TestEqual("None once it is deleted", T.Store.WriteLogReports(Today + 9, 4000), 0);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsKeepTest, "HeyoteBBS.Keep", Flags)
 bool FBbsKeepTest::RunTest(const FString&)
 {

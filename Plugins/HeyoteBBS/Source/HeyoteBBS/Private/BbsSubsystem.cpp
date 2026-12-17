@@ -93,8 +93,40 @@ FString UBbsSubsystem::GetLastBackup() const
 	return Last ? Last->ToString(TEXT("%Y-%m-%d %H:%M")) : FString(TEXT("never"));
 }
 
+bool UBbsSubsystem::AddGroupLog(const FString& GroupId, const FString& Line, EBbsLogKind Kind, const FDateTime& When)
+{
+	const UBbsSettings& Settings = *GetDefault<UBbsSettings>();
+	FBbsStore* Db = Settings.bGroupBoards && Settings.bGroupLogReports ? GetStore() : nullptr;
+	if (!Db)
+	{
+		return false;
+	}
+	bbs::GroupLine Read = bbs::ReadLogLine(TCHAR_TO_UTF8(*Line));
+	if (FilterText.IsBound())
+	{
+		// Players name what dies.
+		Read.Text = TCHAR_TO_UTF8(*FilterText.Execute(UTF8_TO_TCHAR(Read.Text.c_str())));
+	}
+	switch (Kind)
+	{
+	case EBbsLogKind::Death: Read.Kind = bbs::LogKind::Death; break;
+	case EBbsLogKind::Destroyed: Read.Kind = bbs::LogKind::Destroyed; break;
+	case EBbsLogKind::Tamed: Read.Kind = bbs::LogKind::Tame; break;
+	case EBbsLogKind::Other: Read.Kind = bbs::LogKind::Other; break;
+	default: break;
+	}
+	return Db->AddLog(GroupId, Read, (When.GetTicks() == 0 ? FDateTime::UtcNow() : When).ToUnixTimestamp());
+}
+
 void UBbsSubsystem::DoDailyWork()
 {
+	if (const UBbsSettings& Settings = *GetDefault<UBbsSettings>(); Store && Settings.bGroupBoards && Settings.bGroupLogReports)
+	{
+		if (const int32 Posts = Store->WriteLogReports(FDateTime::UtcNow().ToUnixTimestamp() / 86400, Settings.MaxMessageLength); Posts > 0)
+		{
+			UE_LOG(LogHeyoteBBS, Display, TEXT("Posted %d reports about what happened to groups"), Posts);
+		}
+	}
 	const int32 Keep = GetDefault<UBbsSettings>()->BackupsToKeep;
 	if (Store && Keep > 0 && BbsBackup::IsDue(GetDatabasePath()) && BbsBackup::Make(*Store, GetDatabasePath(), TEXT("daily"), Keep, Restoring).IsEmpty())
 	{

@@ -49,6 +49,20 @@ std::optional<int64_t> ReadTime(const std::string& Text, int64_t Now);
 // How long that is, such as 2 d 5 h. For players who don't know what UTC is for them.
 std::string HowLong(int64_t Seconds);
 
+// Something that happened to a group, and how many times.
+enum class LogKind : uint8_t { Other = 0, Death = 1, Destroyed = 2, Tame = 3 };
+struct GroupLine
+{
+	LogKind Kind = LogKind::Other;
+	std::string Text;
+	int Times = 1;
+};
+// Reads a line of the game's log. The day and time before it and colors such as <RichColor> are left out, so that what
+// happened twice is the same twice.
+GroupLine ReadLogLine(const std::string& Text);
+// The post about a day. Lines without text are those that there was no room for.
+std::string WriteLogReport(std::vector<GroupLine> Lines, size_t MaxLength);
+
 // The sound of new messages: two notes, one channel, 16 bits.
 constexpr int kChimeRate = 22050;
 std::vector<int16_t> MakeChime();

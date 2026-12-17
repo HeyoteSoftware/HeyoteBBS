@@ -150,6 +150,13 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Groups")
 	bool bGroupBoards = true;
 
+	/**
+	 * Each day, what happened to a group becomes one post on its board, that only its members can read. The game has to
+	 * tell it: see UBbsSubsystem::AddGroupLog.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Groups", meta = (EditCondition = "bGroupBoards"))
+	bool bGroupLogReports = true;
+
 	/** How many boards each group can host. */
 	UPROPERTY(config, EditAnywhere, Category = "Groups", meta = (ClampMin = 1, ClampMax = 50, EditCondition = "bGroupBoards"))
 	int32 MaxBoardsPerGroup = 8;

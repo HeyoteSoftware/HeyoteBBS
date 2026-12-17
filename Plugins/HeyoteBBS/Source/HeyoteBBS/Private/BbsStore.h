@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Core/BbsCore.h"
+#include "Core/BbsText.h"
 #include "CoreMinimal.h"
 #include "HAL/PlatformTime.h"
 #include "SQLiteDatabase.h"
@@ -88,6 +89,8 @@ public:
 	virtual int RecentPosts(int64_t UserId, const std::string& GroupKey) override;
 	virtual bool DeleteMessage(int64_t MessageId) override;
 	virtual bool SetPinned(int64_t MessageId, bool bPinned) override;
+	virtual bool LogReports(int64_t SystemId) override;
+	virtual void SetLogReports(int64_t SystemId, bool bOn) override;
 	virtual std::vector<bbs::Event> Events(int64_t UserId, const std::vector<int64_t>& Systems) override;
 	virtual bool AddEvent(int64_t UserId, int64_t SystemId, const std::string& Title, const std::string& Place, int64_t StartsAt) override;
 	virtual bool DeleteEvent(int64_t EventId) override;
@@ -130,6 +133,12 @@ public:
 
 	/** Deletes the systems that were closed too long ago to be opened again. Daily, and when the board opens. */
 	void DeleteOldSystems();
+	/** Keeps a line for the report about that day. Only what was written before today's report is for a day before it. */
+	bool AddLog(const FString& GroupKey, const bbs::GroupLine& Line, int64 When);
+	/** Posts what happened on each day before this one, counted from 1970. Returns how many posts that was. */
+	int32 WriteLogReports(int64 Today, int32 MaxLength);
+	/** Whether the game has told anything about any group. */
+	bool HasGroupLog();
 	/** Copies the whole database to a new file. */
 	bool CopyTo(const FString& File);
 

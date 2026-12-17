@@ -248,6 +248,21 @@ A player who leaves the group, or stops leading it, is disconnected within about
 
 In the sample, players join the Wolves and the Foxes in turn, and the first of each leads it. Add `?Tribe=` to the address to choose one.
 
+### Daily reports
+
+If the game tells the board what happens to a group, such as the lines of its tribe's log, there is one post a day about it: who died and to what, what was destroyed and what was tamed, with how many times. It comes after midnight UTC, on a board of its own called **Tribe log**.
+
+- **Only members can read that board,** also if visitors can read the group's others. It can't be shared, and the server's staff don't see it either.
+- **L** in **Run the ... board** stops the reports, and starts them again. Deleting the Tribe log board stops them too. This takes the **Boards** right.
+
+The game calls this on the server for each line:
+
+```cpp
+Bbs->AddGroupLog(GroupId, TEXT("Your Rex was killed by a Raptor!"), EBbsLogKind::FromText, FDateTime());
+```
+
+`FromText` finds out from English words what the line is about. Say so yourself if your game's log is in another language. **Group Log Reports** in the settings turns it all off.
+
 ### Moving and closing a board
 
 Only the group's leader can do this, in **Run the ... board**, then **Move or close it**. No right gives it to a member.

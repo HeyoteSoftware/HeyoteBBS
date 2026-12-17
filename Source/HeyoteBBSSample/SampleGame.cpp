@@ -218,6 +218,13 @@ void ASamplePlayerController::CountNew(ABbsDevice* Device)
 	UE_LOG(LogBbsSample, Display, TEXT("NEW MESSAGES, heard from %s"), Device ? *Device->DeviceName : TEXT("nowhere"));
 }
 
+void ASamplePlayerController::ServerTestLog_Implementation(const FString& Line)
+{
+#if !UE_BUILD_SHIPPING
+	GetGameInstance()->GetSubsystem<UBbsSubsystem>()->AddGroupLog(Tribe, Line, EBbsLogKind::FromText, FDateTime::UtcNow() - FTimespan::FromDays(1));
+#endif
+}
+
 void ASamplePlayerController::RunScript(float DeltaTime)
 {
 	FString Step = Script[0];
@@ -303,6 +310,10 @@ void ASamplePlayerController::RunScript(float DeltaTime)
 		{
 			UE_LOG(LogBbsSample, Display, TEXT("SCRIPT saw: %s"), *Argument);
 		}
+	}
+	else if (Step == TEXT("log"))
+	{
+		ServerTestLog(Argument);
 	}
 	else if (Step == TEXT("light"))
 	{

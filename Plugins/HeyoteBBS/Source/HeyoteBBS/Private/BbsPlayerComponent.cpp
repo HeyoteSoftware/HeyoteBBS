@@ -513,6 +513,7 @@ void UBbsPlayerComponent::OpenSession(ABbsDevice* Device, const FString& Proof)
 	Host.MaxIdle = Settings.MaxIdleTextLength;
 	Host.MaxOffers = Settings.MaxOffersPerPlayer;
 	Host.MaxEvents = Settings.MaxEventsPerCalendar;
+	Host.HasGroupLog = Settings.bGroupLogReports && Bbs->GetStore() && Bbs->GetStore()->HasGroupLog();
 	if (Settings.PlayerId == EBbsPlayerId::CharacterName)
 	{
 		Host.Notice = "TEST MODE: mail is NOT private. Anyone can log on with your name.";

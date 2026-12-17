@@ -815,6 +815,16 @@ void Session::KeyManage(char32_t K)
 		}
 		return;
 	}
+	if (Lower(K) == U'l' && Host_.HasGroupLog)
+	{
+		if (Need(right::Boards))
+		{
+			const bool bOn = !Store_.LogReports(Own_->Id);
+			Store_.SetLogReports(Own_->Id, bOn);
+			Say(bOn ? "Each day there is a post about what happened." : "No more posts about each day.");
+		}
+		return;
+	}
 	if (Selected_ < kManageRows)
 	{
 		static const int Rights[kManageRows] = {right::Settings, right::Settings, right::Boards, right::Boards, right::Members, right::Settings, right::Boards};
@@ -839,7 +849,8 @@ void Session::KeyManage(char32_t K)
 		}
 		else if (Selected_ == 2)
 		{
-			if (static_cast<int>(OwnBoards_.size()) >= Host_.MaxGroupBoards)
+			// The one for the log doesn't count.
+			if (std::count_if(OwnBoards_.begin(), OwnBoards_.end(), [](const Board& B) { return !B.MembersOnly; }) >= Host_.MaxGroupBoards)
 			{
 				Say("You have as many boards as you can.", true);
 				return;
@@ -872,6 +883,11 @@ void Session::KeyManage(char32_t K)
 	switch (Lower(K))
 	{
 	case U's':
+		if (B.MembersOnly)
+		{
+			Say("That one is only for members.", true);
+			return;
+		}
 		Store_.UpdateBoard(B.Id, !B.Shared, B.ReadOnly);
 		Open(View::Manage);
 		Say(B.Shared ? "Other boards can no longer carry it." : "Any board on the network can carry it now.");
@@ -1211,6 +1227,12 @@ void Session::KeyRead(char32_t K)
 	case U'm':
 		if (Lower(K) == U'm' && (bMail || !Device_.HasMail))
 		{
+			return;
+		}
+		if (Lower(K) == U'm' && Store_.FindUsers("#" + std::to_string(Current_.AuthorId)).empty())
+		{
+			// The log writes, but doesn't read.
+			Say("There is nobody to write to.", true);
 			return;
 		}
 		{
@@ -2735,11 +2757,12 @@ void Session::DrawManage()
 		default:
 		{
 			const Board& B = OwnBoards_[static_cast<size_t>(i - kManageRows)];
-			DrawRow(Y, bSelected, B.Name, std::string(B.Shared ? "shared" : "not shared") + (B.ReadOnly ? ", you post" : ""), kBright);
+			DrawRow(Y, bSelected, B.Name, std::string(B.MembersOnly ? "members only" : B.Shared ? "shared" : "not shared") + (B.ReadOnly ? ", you post" : ""), kBright);
 		}
 		}
 	}
-	Help_ = Selected_ < kManageRows ? "Enter:Change  Q:Back" : "S:Share R:Read-only D:Delete Q:Back";
+	const std::string Log = !Host_.HasGroupLog ? "" : Store_.LogReports(Own_->Id) ? "L:Stop reports  " : "L:Daily reports  ";
+	Help_ = Selected_ < kManageRows ? "Enter:Change  " + Log + "Q:Back" : std::string("S:Share R:Read-only D:Delete Q:Back");
 }
 
 void Session::DrawMembers()

@@ -189,6 +189,16 @@ try {
     Wait-Player $wes 'wes'
     $server.Kill(); $server.WaitForExit()
 
+    # Things happen to the Foxes. The next time the server starts, there is a post about it that only they can see.
+    $server = Start-Server 'server15'
+    $eli4 = Start-Player 'eli4' 'Eli' 'eli' 'wait 2;log Day 3, 10:00:00: Your Rex was killed by a Raptor!;log Day 3, 11:00:00: Your Rex was killed by a Raptor!;log Wes Tamed a Dodo;wait 2;quit' -Tribe 'Foxes'
+    Wait-Player $eli4 'eli4'
+    $server.Kill(); $server.WaitForExit()
+    $server = Start-Server 'server16'
+    $wes2 = Start-Player 'wes2' 'Wes' 'wes' ("wait 1;walk Foxes terminal;wait 1;use;expect Foxes @;type b;expect Tribe log;key 5;key 5;key 5;key 5;key 5;key 1;expect What happened on;key 1;expect Deaths: 2;expect (2 times);expect Tamed: 1;screen;$(Shot 'tribe_log')type qqqq;closed;quit") -Tribe 'Foxes'
+    Wait-Player $wes2 'wes2'
+    $server.Kill(); $server.WaitForExit()
+
     # The server goes back to the first backup, from before that and without Alex's long post.
     $backup = (Get-ChildItem "$out\Backups\board-*-daily.sqlite" | Sort-Object Name | Select-Object -First 1).Name
     $server = Start-Server 'server10' "`"-ExecCmds=Bbs.Restore $backup`""

@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <iterator>
+#include <utility>
 
 #include "BbsCore.h"
 
@@ -159,6 +161,82 @@ std::string HowLong(int64_t Seconds)
 		return std::to_string(Large) + LargeUnit + (Small > 0 ? " " + std::to_string(Small) + SmallUnit : "");
 	};
 	return Minutes >= 1440 ? Two(Minutes / 1440, " d", Minutes % 1440 / 60, " h") : Minutes >= 60 ? Two(Minutes / 60, " h", Minutes % 60, " min") : std::to_string(Minutes) + " min";
+}
+
+GroupLine ReadLogLine(const std::string& Text)
+{
+	GroupLine Out;
+	bool bTag = false;
+	for (const char C : Text)
+	{
+		// Nothing that could be a code for colors or for the screen.
+		if (C == '<' || C == '>')
+		{
+			bTag = C == '<';
+		}
+		else if (!bTag)
+		{
+			Out.Text += static_cast<unsigned char>(C) < 32 ? ' ' : C;
+		}
+	}
+	// Day 12, 03:04:05:
+	if (Out.Text.starts_with("Day "))
+	{
+		size_t At = 4;
+		while (At < Out.Text.size() && ((Out.Text[At] >= '0' && Out.Text[At] <= '9') || Out.Text[At] == ',' || Out.Text[At] == ' ' || Out.Text[At] == ':'))
+		{
+			++At;
+		}
+		const size_t Colon = Out.Text.rfind(": ", At);
+		if (Colon != std::string::npos && Colon > 4)
+		{
+			Out.Text.erase(0, Colon + 2);
+		}
+	}
+	const size_t First = Out.Text.find_first_not_of(' ');
+	Out.Text = First == std::string::npos ? std::string() : Out.Text.substr(First, Out.Text.find_last_not_of(' ') - First + 1);
+	std::string Low = Out.Text;
+	std::transform(Low.begin(), Low.end(), Low.begin(), [](char C) { return C >= 'A' && C <= 'Z' ? static_cast<char>(C + 32) : C; });
+	const auto Has = [&Low](const char* Word) { return Low.find(Word) != std::string::npos; };
+	Out.Kind = Has("was killed") || Has(" died") || Has("starved") ? LogKind::Death : Has("destroyed") || Has("demolished") ? LogKind::Destroyed : Has("tamed") ? LogKind::Tame : LogKind::Other;
+	return Out;
+}
+
+std::string WriteLogReport(std::vector<GroupLine> Lines, size_t MaxLength)
+{
+	// What happened most often comes first.
+	std::stable_sort(Lines.begin(), Lines.end(), [](const GroupLine& A, const GroupLine& B) { return A.Times > B.Times; });
+	static constexpr std::pair<LogKind, const char*> Parts[] = {{LogKind::Death, "Deaths"}, {LogKind::Destroyed, "Destroyed"}, {LogKind::Tame, "Tamed"}, {LogKind::Other, "Also"}};
+	const auto IsIn = [](LogKind Kind) { return [Kind](const GroupLine& L) { return L.Kind == Kind; }; };
+	const auto Used = std::count_if(std::begin(Parts), std::end(Parts), [&](const auto& Part) { return std::any_of(Lines.begin(), Lines.end(), IsIn(Part.first)); });
+	std::string Out;
+	for (const auto& [Kind, Title] : Parts)
+	{
+		int Total = 0;
+		int Left = 0;
+		std::string Part;
+		for (const GroupLine& L : Lines)
+		{
+			if (L.Kind != Kind)
+			{
+				continue;
+			}
+			Total += L.Times;
+			const std::string Line = "  " + L.Text + (L.Times > 1 ? " (" + std::to_string(L.Times) + " times)" : "") + "\n";
+			// Each part has its share, so that a long list of walls doesn't hide who died. 50 is for the words around it.
+			if (L.Text.empty() || Part.size() + Line.size() + 50 > MaxLength / static_cast<size_t>(Used))
+			{
+				Left += L.Times;
+				continue;
+			}
+			Part += Line;
+		}
+		if (Total > 0)
+		{
+			Out += (Out.empty() ? "" : "\n") + std::string(Title) + ": " + std::to_string(Total) + "\n" + Part + (Left > 0 ? "  and " + std::to_string(Left) + " more\n" : "");
+		}
+	}
+	return Out;
 }
 
 std::vector<int16_t> MakeChime()

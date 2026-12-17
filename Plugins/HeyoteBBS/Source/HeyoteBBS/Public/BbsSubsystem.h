@@ -35,6 +35,18 @@ DECLARE_DELEGATE_RetVal_OneParam(FBbsGroup, FBbsGetGroup, const APlayerControlle
 /** Returns false if there is no longer a group with this Id. */
 DECLARE_DELEGATE_RetVal_OneParam(bool, FBbsGroupExists, const FString&);
 
+/** What a line of a group's log is about. */
+UENUM(BlueprintType)
+enum class EBbsLogKind : uint8
+{
+	/** Found out from the words, in English: was killed, died, destroyed, demolished, tamed. */
+	FromText,
+	Death,
+	Destroyed,
+	Tamed,
+	Other
+};
+
 /** The board. It only does anything on the server. */
 UCLASS()
 class HEYOTEBBS_API UBbsSubsystem : public UGameInstanceSubsystem
@@ -61,6 +73,13 @@ public:
 	 * board to their new group. Only return false if it is certain. Without it, a sysop can still do it for them.
 	 */
 	FBbsGroupExists GroupExists;
+
+	/**
+	 * Tells what happened to a group, such as a line of its tribe's log. Each day after midnight UTC, all of a day's lines
+	 * become one post on the group's board, that only members can read. When is in UTC. Leave it empty for now.
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "HeyoteBBS", meta = (AutoCreateRefTerm = "When"))
+	bool AddGroupLog(const FString& GroupId, const FString& Line, EBbsLogKind Kind, const FDateTime& When);
 
 	/** Copies the database to the Backups folder beside it. Also the server console command Bbs.Backup. */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "HeyoteBBS")

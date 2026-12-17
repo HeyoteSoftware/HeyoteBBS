@@ -80,6 +80,10 @@ private:
 	UFUNCTION()
 	void CountNew(ABbsDevice* Device);
 
+	/** As if this happened to the player's tribe yesterday. Only for testing: a real game never takes this from a player. */
+	UFUNCTION(Server, Reliable)
+	void ServerTestLog(const FString& Line);
+
 	/** Plays a script from the command line, for testing: -BbsScript="walk Dock;use;type b;quit" */
 	void RunScript(float DeltaTime);
 	TArray<FString> Script;
