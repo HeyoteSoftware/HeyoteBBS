@@ -50,6 +50,10 @@ struct FBbsNews
 	UPROPERTY(BlueprintReadOnly, Category = "HeyoteBBS")
 	FString Board;
 
+	/** The server's staff have told everyone something that this player hasn't read. */
+	UPROPERTY(BlueprintReadOnly, Category = "HeyoteBBS")
+	FString Announcement;
+
 	/** An event they are coming to that starts within 15 minutes. */
 	UPROPERTY(BlueprintReadOnly, Category = "HeyoteBBS")
 	FString Event;

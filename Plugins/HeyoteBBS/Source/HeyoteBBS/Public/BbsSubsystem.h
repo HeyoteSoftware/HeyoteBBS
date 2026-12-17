@@ -140,7 +140,7 @@ public:
 	bool Login(const APlayerController* Player, const FString& Proof, FLogin& Out, FString& OutError);
 
 	/** The number of a player who has logged in before, or 0. Changes nothing, and is safe to ask often. */
-	int64 FindPlayer(const APlayerController* Player, const FString& Proof);
+	int64 FindPlayer(const APlayerController* Player, const FString& Proof, bool* bOutNewcomer = nullptr);
 
 	/** Empty if this player may write now, or why not. */
 	FString GetWriteRefusal(int64 PlayerNumber) const;

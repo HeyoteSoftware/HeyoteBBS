@@ -153,6 +153,7 @@ So that one tribe can't drown out the others. All of these are in the settings. 
 | `MaxOffersPerPlayer` | 5 | What each account can have on the trade board at a time. 0 is no trade board. |
 | `OfferDays` | 7 | Days that an offer stays there, 1 to 365 |
 | `PollDays` | 7 | Days that players can vote in a poll, 1 to 365 |
+| `AnnouncementDays` | 7 | Days that the staff's announcements are shown to players who haven't seen them, 1 to 365 |
 | `MaxEventsPerCalendar` | 20 | Events on the server's calendar, and on each group's. 0 is no calendar. |
 
 **They are all in the config file.** When the board opens, limits that the file doesn't have yet are added to it with their defaults, and what is there is never changed. In the editor that is the project's `DefaultGame.ini`. For a packaged server it is its own `Game.ini`, in `Saved/Config`, which counts over what the game came with. Changes there take effect when the server restarts. A value that can't work, such as a message length of -1, is raised or lowered to the nearest that does.
@@ -186,6 +187,14 @@ They find **Sysop menu** or **Moderate** on the main menu.
 - **Boards that are changed on a terminal** no longer follow the settings. Those in the settings are only the ones a new server starts with.
 
 With `CharacterName`, anyone can log on as a sysop by using their name. It is only for testing.
+
+### Announcements
+
+**Announcements** on the main menu, then **A**, writes to every player, such as about a restart or new rules. Moderators and sysops can.
+
+- Players who are in the game get a line of text, and their light and sound unless they are in silent mode.
+- Everyone sees it once, before anything else, the next time they use a device. Also those who weren't there, for `AnnouncementDays`, which is 7. Until then they can read it again from the main menu.
+- **D** takes one back. What staff have done says who wrote it.
 
 ### Backups
 

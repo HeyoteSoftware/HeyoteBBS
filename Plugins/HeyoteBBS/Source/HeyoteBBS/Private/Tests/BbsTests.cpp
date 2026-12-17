@@ -965,6 +965,76 @@ bool FBbsSearchTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsAnnounceTest, "HeyoteBBS.Announce", Flags)
+bool FBbsAnnounceTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const bbs::User Sam{T.Store.Login(TEXT("s"), TEXT("Sam"), bbs::level::Moderator), "Sam"};
+	const bbs::User Alex{T.Store.Login(TEXT("a"), TEXT("Alex")), "Alex"};
+	const bbs::Device Device{"Terminal"};
+	bbs::Session A(T.Store, MakeHost(), Alex, Device);
+	TestFalse("Nothing to see", Shows(A, "Announcements"));
+	Type(A, "a");
+	TestTrue("Nor to open", Shows(A, "Message boards"));
+
+	bbs::Session S(T.Store, MakeHost(), Sam, Device);
+	Type(S, "a");
+	TestTrue("None yet", Shows(S, "There are none now"));
+	Type(S, "a");
+	TestTrue("To everyone", Shows(S, "To all players"));
+	Type(S, "Restart at noon\nSave your things");
+	S.Key(bbs::key::Send);
+	TestTrue("Sent", Shows(S, "Every player will see it once") && Shows(S, "Restart at noon"));
+	Type(S, "aNew rules");
+	S.Key(bbs::key::Send);
+	TestTrue("Whoever wrote it has seen it", T.Store.NewAnnouncement(Sam.Id).IsEmpty());
+	TestEqual("Others are told of the newest", T.Store.NewAnnouncement(Alex.Id), FString(TEXT("New rules")));
+
+	TestEqual("Also those who never logged on", T.Store.NewAnnouncement(0), FString(TEXT("New rules")));
+
+	T.Store.SendMail(Sam.Id, Alex.Id, "Hello", "x");
+	bbs::Host Host = MakeHost();
+	Host.NewsFirst = true;
+	{
+		bbs::Session B(T.Store, Host, Alex, Device);
+		TestTrue("The oldest first", Shows(B, "Restart at noon") && Shows(B, "Save your things") && !Shows(B, "New rules"));
+		Type(B, "b");
+		TestTrue("Not any key", Shows(B, "Press Enter") && Shows(B, "Save your things"));
+		Type(B, "\n");
+		TestTrue("Then the next", Shows(B, "New rules"));
+	}
+	{
+		bbs::Session B(T.Store, Host, Alex, Device);
+		TestTrue("What wasn't read comes again", Shows(B, "New rules") && !Shows(B, "Restart"));
+		Type(B, "\n");
+		TestTrue("Then what is new", Shows(B, "Sam: Hello"));
+	}
+	bbs::Session B(T.Store, MakeHost(), Alex, Device);
+	TestTrue("Only once", Shows(B, "Message boards") && T.Store.NewAnnouncement(Alex.Id).IsEmpty());
+	Type(B, "a");
+	TestTrue("They can be read again", Shows(B, "Restart at noon") && Shows(B, "New rules") && !Shows(B, "A:Write") && !Shows(B, "Sam"));
+	Type(B, "add");
+	TestEqual("But not changed", static_cast<int32>(T.Store.Announcements().size()), 2);
+	Type(B, "\n");
+	TestTrue("Reads one", Shows(B, "To all players"));
+
+	Type(S, "dd");
+	TestTrue("Taken back", Shows(S, "Taken back") && T.Store.Announcements().size() == 1 && T.Store.Announcements()[0].Text.starts_with("Restart"));
+	const bbs::User Newcomer{T.Store.Login(TEXT("n"), TEXT("Newt")), "Newt"};
+	TestTrue("New players see what still counts", Shows(bbs::Session(T.Store, MakeHost(), Newcomer, Device), "Restart at noon"));
+	T.Store.Close();
+	FBbsLimits Limits;
+	Limits.AnnouncementDays = 0;
+	T.Open(Limits);
+	T.Store.Announce(Sam.Id, "Over");
+	TestEqual("Not when it is over", static_cast<int32>(T.Store.Announcements().size()), 1);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsKeepTest, "HeyoteBBS.Keep", Flags)
 bool FBbsKeepTest::RunTest(const FString&)
 {
@@ -1048,7 +1118,7 @@ bool FBbsConfigTest::RunTest(const FString&)
 		FFileHelper::LoadFileToString(Text, *File);
 		return Text;
 	};
-	TestEqual("All are written to a new file", Settings->WriteMissingLimits(File), 16);
+	TestEqual("All are written to a new file", Settings->WriteMissingLimits(File), 17);
 	TestTrue("With what they are", Read().Contains(TEXT("[/Script/HeyoteBBS.BbsSettings]")) && Read().Contains(TEXT("MaxMailPerPlayer=77")) && Read().Contains(TEXT("MaxReportsPerHour=10")) && Read().Contains(FString(TEXT("SecondsBetweenMessages=10")) + LINE_TERMINATOR));
 	const FString Before = Read();
 	TestEqual("Not twice", Settings->WriteMissingLimits(File), 0);
@@ -1056,7 +1126,7 @@ bool FBbsConfigTest::RunTest(const FString&)
 
 	const FString Mine = TEXT("; Mine\n[/Script/HeyoteBBS.BbsSettings]\nSystemName=Caf\u00e9\nmaxmailperplayer = 5\n;MaxMessageLength=1\n\n[Other]\nMaxMessagesPerBoard=3\n");
 	FFileHelper::SaveStringToFile(Mine, *File, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-	TestEqual("Only what is missing", Settings->WriteMissingLimits(File), 15);
+	TestEqual("Only what is missing", Settings->WriteMissingLimits(File), 16);
 	const FString After = Read();
 	TestTrue("What was there stays", After.StartsWith(TEXT("; Mine\n[/Script/HeyoteBBS.BbsSettings]\nSystemName=Caf\u00e9\nmaxmailperplayer = 5\n;MaxMessageLength=1\n; ")) && After.EndsWith(TEXT("\n\n[Other]\nMaxMessagesPerBoard=3\n")));
 	// As Unreal reads it.

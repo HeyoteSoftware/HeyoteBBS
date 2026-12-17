@@ -249,7 +249,7 @@ FBbsStore* UBbsSubsystem::GetStore()
 	const FString Path = GetDatabasePath();
 	TSharedPtr<FBbsStore> New = MakeShared<FBbsStore>();
 	FString Error;
-	const FBbsLimits Limits{Settings.MaxMessagesPerBoard, Settings.MaxMailPerPlayer, Settings.MaxMessagesPerGroup, Settings.MaxMessagesOnServer, Settings.MaxVisitorShare, Settings.MaxReportsPerHour, Settings.MaxOffersPerPlayer, Settings.OfferDays, Settings.PollDays, Settings.MaxEventsPerCalendar};
+	const FBbsLimits Limits{Settings.MaxMessagesPerBoard, Settings.MaxMailPerPlayer, Settings.MaxMessagesPerGroup, Settings.MaxMessagesOnServer, Settings.MaxVisitorShare, Settings.MaxReportsPerHour, Settings.MaxOffersPerPlayer, Settings.OfferDays, Settings.PollDays, Settings.MaxEventsPerCalendar, Settings.AnnouncementDays};
 	if (!New->Open(Path, Settings.SystemName, Settings.Boards, Limits, Error))
 	{
 		// Say so once, not every time a player tries.
@@ -293,13 +293,19 @@ FString UBbsSubsystem::GetIdentity(const APlayerController* Player, const FStrin
 	return BbsIdentity::Resolve(*GetDefault<UBbsSettings>(), Claims, OutError);
 }
 
-int64 UBbsSubsystem::FindPlayer(const APlayerController* Player, const FString& Proof)
+int64 UBbsSubsystem::FindPlayer(const APlayerController* Player, const FString& Proof, bool* bOutNewcomer)
 {
 	FBbsStore* Db = GetStore();
 	FString Name;
 	FString Error;
 	const FString Identity = Db ? GetIdentity(Player, Proof, Name, Error) : FString();
-	return Identity.IsEmpty() ? 0 : Db->FindPlayer(Identity);
+	const int64 Number = Identity.IsEmpty() ? 0 : Db->FindPlayer(Identity);
+	if (bOutNewcomer)
+	{
+		// It is clear who they are, but they never logged on.
+		*bOutNewcomer = Number == 0 && !Identity.IsEmpty();
+	}
+	return Number;
 }
 
 bool UBbsSubsystem::Login(const APlayerController* Player, const FString& Proof, FLogin& Out, FString& OutError)

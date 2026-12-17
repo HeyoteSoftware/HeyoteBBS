@@ -27,6 +27,7 @@ struct FBbsLimits
 	int32 PollDays = 7;
 	/** On each calendar. 0 is none at all. */
 	int32 EventsPerCalendar = 20;
+	int32 AnnouncementDays = 7;
 };
 
 /** The board's database. Only the server has one. */
@@ -91,6 +92,13 @@ public:
 	virtual int RecentPosts(int64_t UserId, const std::string& GroupKey) override;
 	virtual bool DeleteMessage(int64_t MessageId) override;
 	virtual bool SetPinned(int64_t MessageId, bool bPinned) override;
+	virtual std::vector<bbs::Announcement> Announcements() override;
+	virtual bool Announce(int64_t UserId, const std::string& Text) override;
+	virtual bool DeleteAnnouncement(int64_t Id) override;
+	virtual int64_t SeenAnnouncement(int64_t UserId) override;
+	virtual void SetSeenAnnouncement(int64_t UserId, int64_t Id) override;
+	/** The newest that the player hasn't seen, or of all for 0, who never logged on. Empty if there is none. */
+	FString NewAnnouncement(int64 PlayerId);
 	virtual bool LogReports(int64_t SystemId) override;
 	virtual void SetLogReports(int64_t SystemId, bool bOn) override;
 	virtual std::vector<bbs::Event> Events(int64_t UserId, const std::vector<int64_t>& Systems) override;

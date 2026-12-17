@@ -213,6 +213,17 @@ try {
     Wait-Player $ned 'ned'
     $server.Kill(); $server.WaitForExit()
 
+    # Alex, the sysop, tells everyone something. Nia, who carries a tablet, hears of it and reads it once.
+    $server = Start-Server 'server19'
+    $nia = Start-Player 'nia' 'Nia' 'nia' ("wait 1;walk Tablet B;wait 1;use;expect picked up;wait 8;light Tablet B=;expect To all players: Restart at noon;light Tablet B=ANNOUNCEMENT;chimes 1;$(Shot 'announcement_light')tablet;expect Save your things;screen;" +
+        "$(Shot 'announcement')type b;expect Press Enter;key 1;expect Station Net;type qqq;closed;wait 7;light Tablet B=;quit")
+    for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\nia.log") -and (Select-String -Path "$out\nia.log" -Pattern 'SCRIPT saw: picked' -Quiet)); $i++) { Start-Sleep 1 }
+    $alex3 = Start-Player 'alex3' 'Alex' 'alex' ('wait 12;walk Dock terminal;wait 1;use;expect Station Net;type x;expect Announcements;type a;expect There are none;type aRestart at noon;key 1;type Save your things;key 13;' +
+        'expect Every player will see it once;screen;type qq;closed;quit')
+    Wait-Player $nia 'nia'
+    Wait-Player $alex3 'alex3'
+    $server.Kill(); $server.WaitForExit()
+
     # The server goes back to the first backup, from before that and without Alex's long post.
     $backup = (Get-ChildItem "$out\Backups\board-*-daily.sqlite" | Sort-Object Name | Select-Object -First 1).Name
     $server = Start-Server 'server10' "`"-ExecCmds=Bbs.Restore $backup`""

@@ -242,17 +242,43 @@ Session::Session(Store& InStore, Host InHost, User InUser, Device InDevice)
 		}
 	}
 	Connect(System_);
-	// The notice can be a warning, which is on the main menu.
-	if (Host_.NewsFirst && Host_.Notice.empty())
+	if (!ShowUnseen())
 	{
-		FindNews();
-		if (!News_.empty())
-		{
-			View_ = View::News;
-			NewsFirst_ = true;
-		}
+		ShowNewsFirst();
 	}
 	Draw();
+}
+
+void Session::ShowNewsFirst()
+{
+	// The notice can be a warning, which is on the main menu.
+	if (!Host_.NewsFirst || !Host_.Notice.empty())
+	{
+		return;
+	}
+	FindNews();
+	if (!News_.empty())
+	{
+		View_ = View::News;
+		NewsFirst_ = true;
+	}
+}
+
+bool Session::ShowUnseen()
+{
+	const int64_t Seen = Store_.SeenAnnouncement(User_.Id);
+	const std::vector<Announcement> All = Store_.Announcements();
+	// The newest is first, so the oldest is the last.
+	const auto Found = std::find_if(All.rbegin(), All.rend(), [Seen](const Announcement& A) { return A.Id > Seen; });
+	if (Found == All.rend())
+	{
+		return false;
+	}
+	Announcement_ = *Found;
+	Scroll_ = 0;
+	AnnounceFirst_ = true;
+	View_ = View::Announce;
+	return true;
 }
 
 System Session::MainSystem() const
@@ -473,6 +499,8 @@ void Session::Key(char32_t K)
 	{
 	case View::Main: KeyMain(K); break;
 	case View::News: KeyNews(K); break;
+	case View::Announce: KeyAnnounce(K); break;
+	case View::Announcements: KeyAnnouncements(K); break;
 	case View::Found: KeyFound(K); break;
 	case View::Boards: KeyBoards(K); break;
 	case View::Messages:
@@ -538,6 +566,11 @@ void Session::Open(View V)
 	{
 		Items_ = V == View::Mailbox ? Store_.Mail(User_.Id) : Store_.Messages(User_.Id, Boards_[static_cast<size_t>(BoardIndex_)].Id);
 		Selected_ = std::clamp(ItemIndex_, 0, std::max(0, static_cast<int>(Items_.size()) - 1));
+	}
+	else if (V == View::Announcements)
+	{
+		Announcements_ = Store_.Announcements();
+		Selected_ = std::clamp(Selected_, 0, std::max(0, static_cast<int>(Announcements_.size()) - 1));
 	}
 	else if (V == View::Found)
 	{
@@ -691,6 +724,10 @@ std::vector<Session::MenuItem> Session::Menu()
 		Items.push_back({U't', "Trade board", 0});
 	}
 	Items.push_back({U'w', "What's new", 0});
+	if (Level() >= level::Moderator || !Store_.Announcements().empty())
+	{
+		Items.push_back({U'a', "Announcements", 0});
+	}
 	Items.push_back({U'i', Store_.IsSilent(User_.Id) ? "Silent mode: on" : "Silent mode: off", 0});
 	Items.push_back({U'o', "Who is online", 0});
 	if (System_.Id != Home_.Id)
@@ -753,6 +790,10 @@ void Session::KeyMain(char32_t K)
 	}
 	case U'o': Open(View::Online); break;
 	case U'w': Open(View::News); break;
+	case U'a':
+		Selected_ = 0;
+		Open(View::Announcements);
+		break;
 	case U's':
 		Selected_ = 0;
 		Open(View::Staff);
@@ -1004,6 +1045,141 @@ int Session::Before(int Index) const
 		++At;
 	}
 	return At < Count ? At : -1;
+}
+
+void Session::KeyAnnounce(char32_t K)
+{
+	switch (K)
+	{
+	case key::Up: --Scroll_; return;
+	case key::Down: ++Scroll_; return;
+	case key::PageUp: Scroll_ -= ListRows() - 3; return;
+	case key::PageDown: Scroll_ += ListRows() - 3; return;
+	default: break;
+	}
+	if (!AnnounceFirst_)
+	{
+		if (K == key::Enter || K == key::Escape || Lower(K) == U'q')
+		{
+			Open(View::Announcements);
+		}
+		return;
+	}
+	if (K != key::Enter && K != key::Escape && K != U' ')
+	{
+		// Not any key, as they may have been typing when it came up.
+		Say("Press Enter when you have read it.");
+		return;
+	}
+	Store_.SetSeenAnnouncement(User_.Id, Announcement_.Id);
+	if (!ShowUnseen())
+	{
+		AnnounceFirst_ = false;
+		Open(View::Main);
+		ShowNewsFirst();
+	}
+}
+
+void Session::DrawAnnounce()
+{
+	Screen_.Put(1, 1, AnnounceFirst_ ? Banner_ : "Announcements", AnnounceFirst_ ? Attr(color::LightGreen) : kLabel);
+	Screen_.Put(1, 2, "To all players, " + Host_.FormatTime(Announcement_.PostedAt), kNew);
+	DrawMessage(Decode(Announcement_.Text));
+	Help_ = AnnounceFirst_ ? "Enter:Go on" : "Q:Back";
+}
+
+void Session::KeyAnnouncements(char32_t K)
+{
+	if (MoveSelection(K, static_cast<int>(Announcements_.size())))
+	{
+		return;
+	}
+	const bool bStaff = Level() >= level::Moderator;
+	switch (Lower(K))
+	{
+	case key::Escape:
+	case U'q': Open(View::Main); break;
+	case key::Enter:
+		if (!Announcements_.empty())
+		{
+			Announcement_ = Announcements_[static_cast<size_t>(Selected_)];
+			Scroll_ = 0;
+			View_ = View::Announce;
+		}
+		break;
+	case U'a':
+		if (!bStaff)
+		{
+			break;
+		}
+		if (const std::string Refusal = MutedRefusal(); !Refusal.empty())
+		{
+			Say(Refusal, true);
+			break;
+		}
+		StartWriting();
+		WritingAnnouncement_ = true;
+		WritingIdle_ = WritingMail_ = false;
+		WriteBack_ = View::Announcements;
+		SubjectText_.clear();
+		View_ = View::Body;
+		break;
+	case U'd':
+		if (!bStaff || Announcements_.empty())
+		{
+			break;
+		}
+		if (!DeleteArmed_)
+		{
+			DeleteArmed_ = true;
+			Say("Press D again to take it back.");
+			break;
+		}
+		{
+			const bool bDeleted = Store_.DeleteAnnouncement(Announcements_[static_cast<size_t>(Selected_)].Id);
+			if (bDeleted)
+			{
+				Log("took back an announcement");
+			}
+			Open(View::Announcements);
+			Say(bDeleted ? "Taken back." : "Unable to take it back.", !bDeleted);
+		}
+		break;
+	default: break;
+	}
+}
+
+void Session::DrawAnnouncements()
+{
+	const bool bStaff = Level() >= level::Moderator;
+	const bool bWide = Screen_.Columns() >= 60;
+	const int Count = static_cast<int>(Announcements_.size());
+	Screen_.Put(1, 1, "Announcements", kLabel);
+	if (Count == 0)
+	{
+		Screen_.Put(2, FirstRow() + 1, "There are none now.", kNormal);
+	}
+	const int Top = ListTop(Selected_, Count);
+	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
+	{
+		const Announcement& A = Announcements_[static_cast<size_t>(i)];
+		const int Y = FirstRow() + i - Top;
+		const bool bSelected = i == Selected_;
+		if (bSelected)
+		{
+			Screen_.Fill(Y, kSelected);
+		}
+		const std::u32string Text = ReadCodes(Decode(A.Text), false).Text;
+		Screen_.Put(1, Y, Host_.FormatTime(A.PostedAt), bSelected ? kSelected : kDim, bWide ? 16 : 10);
+		// Who wrote it is only for the staff.
+		const int X = bStaff && bWide ? 36 : bWide ? 19 : 12;
+		if (X == 36)
+		{
+			Screen_.Put(19, Y, A.By.Name, bSelected ? kSelected : kLabel, 16);
+		}
+		Screen_.Put(X, Y, Text.substr(0, Text.find(U'\n')), bSelected ? kSelected : kBright);
+	}
+	Help_ = std::string(Count > 0 ? "Enter:Read  " : "") + (bStaff ? Count > 0 ? "A:Write one  D:Take back  " : "A:Write one  " : "") + "Q:Back";
 }
 
 void Session::StartFind()
@@ -1386,7 +1562,7 @@ void Session::KeyLook(char32_t K)
 	{
 		StartWriting();
 		WritingIdle_ = true;
-		WritingMail_ = false;
+		WritingMail_ = WritingAnnouncement_ = false;
 		WriteBack_ = View::Look;
 		SubjectText_.clear();
 		BodyText_ = Decode(Look_.Idle);
@@ -2384,7 +2560,7 @@ void Session::Compose(bool bMail, View Back)
 		return;
 	}
 	StartWriting();
-	WritingIdle_ = false;
+	WritingIdle_ = WritingAnnouncement_ = false;
 	WritingMail_ = bMail;
 	WriteBack_ = Back;
 	ToText_.clear();
@@ -3006,6 +3182,33 @@ void Session::Finish()
 		Say("There is nothing to send yet.", true);
 		return;
 	}
+	if (WritingAnnouncement_)
+	{
+		// They may have lost the right while they were writing.
+		if (Level() < level::Moderator)
+		{
+			Say("You are not a moderator.", true);
+			return;
+		}
+		const std::string Told = Filter(Body);
+		if (!Store_.Announce(User_.Id, Told))
+		{
+			Say("Unable to send that.", true);
+			return;
+		}
+		// Whoever wrote it has seen it, but not others that came meanwhile.
+		const std::vector<Announcement> All = Store_.Announcements();
+		if (!All.empty() && (All.size() == 1 || Store_.SeenAnnouncement(User_.Id) >= All[1].Id))
+		{
+			Store_.SetSeenAnnouncement(User_.Id, All.front().Id);
+		}
+		const std::string Plain = Encode(ReadCodes(Decode(Told), false).Text);
+		Log("told everyone: " + Plain.substr(0, Plain.find('\n')));
+		Selected_ = 0;
+		Open(View::Announcements);
+		Say("Every player will see it once.");
+		return;
+	}
 	if (const std::string Refusal = WritingMail_ ? Host_.WriteRefusal() : PostRefusal(); !Refusal.empty())
 	{
 		// Stay here, so the text isn't lost.
@@ -3056,6 +3259,8 @@ void Session::Draw()
 	{
 	case View::Main: DrawMain(); break;
 	case View::News: DrawNews(); break;
+	case View::Announce: DrawAnnounce(); break;
+	case View::Announcements: DrawAnnouncements(); break;
 	case View::Found: DrawFound(); break;
 	case View::Boards: DrawBoards(); break;
 	case View::Messages:
@@ -3581,7 +3786,7 @@ void Session::DrawBody()
 			return;
 		}
 	}
-	const std::string Where = WritingIdle_ ? "Idle screen of " + Look_.Name : WritingMail_ ? "To " + NameAndNumber(To_.Name, To_.Id) : "Post to " + Boards_[static_cast<size_t>(BoardIndex_)].Name;
+	const std::string Where = WritingAnnouncement_ ? "To all players" : WritingIdle_ ? "Idle screen of " + Look_.Name : WritingMail_ ? "To " + NameAndNumber(To_.Name, To_.Id) : "Post to " + Boards_[static_cast<size_t>(BoardIndex_)].Name;
 	Screen_.Put(1, 1, Preview_ ? "How it will look" : Where, kLabel);
 	Screen_.Put(1, 2, SubjectText_, kBright);
 	if (Preview_ && WritingIdle_)

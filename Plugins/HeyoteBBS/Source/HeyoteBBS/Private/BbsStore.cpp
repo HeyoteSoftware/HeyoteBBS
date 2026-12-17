@@ -9,7 +9,7 @@
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 
-static constexpr int32 SchemaVersion = 14;
+static constexpr int32 SchemaVersion = 15;
 
 static FString ToFString(const std::string& S)
 {
@@ -294,6 +294,13 @@ bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArra
 									 "WHERE subject LIKE 'Re: %'"));
 		bOk = bOk && Db.SetUserVersion(SchemaVersion);
 	}
+	if (Version < 15)
+	{
+		bOk = bOk && Db.Execute(TEXT("CREATE TABLE announcements(id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER NOT NULL, text TEXT NOT NULL, posted_at INTEGER NOT NULL, ends_at INTEGER NOT NULL)"));
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE players ADD COLUMN seen_announcement INTEGER NOT NULL DEFAULT 0"));
+		bOk = bOk && Db.SetUserVersion(SchemaVersion);
+	}
+	bOk = bOk && Run(TEXT("DELETE FROM announcements WHERE ends_at <= ?"), Now());
 	bOk = bOk && Run(TEXT("DELETE FROM events WHERE starts_at <= ?"), Now() - int64(bbs::kEventShown));
 	bOk = bOk && Run(TEXT("DELETE FROM offers WHERE ends_at <= ?"), Now());
 	// What is kept about players isn't kept for longer than it is needed.
@@ -456,6 +463,44 @@ bool FBbsStore::Vote(int64_t UserId, int64_t MessageId, int Choice)
 			   "WHERE c.message_id = ? AND c.choice = ? AND p.ends_at > ? RETURNING choice"),
 		  [&bVoted](const FSQLitePreparedStatement&) { bVoted = true; }, int64(UserId), int64(MessageId), int32(Choice), Now());
 	return bVoted;
+}
+
+std::vector<bbs::Announcement> FBbsStore::Announcements()
+{
+	std::vector<bbs::Announcement> Out;
+	// Whoever wrote it may have been forgotten since. It is the server's, so it stays.
+	Query(TEXT("SELECT a.id, a.player_id, IFNULL(p.name, ''), a.text, a.posted_at, a.ends_at FROM announcements a LEFT JOIN players p ON p.id = a.player_id WHERE a.ends_at > ? ORDER BY a.id DESC"),
+		  [&Out](const FSQLitePreparedStatement& Row) { Out.push_back(bbs::Announcement{GetInt(Row, 0), bbs::User{GetInt(Row, 1), GetText(Row, 2)}, GetText(Row, 3), GetInt(Row, 4), GetInt(Row, 5)}); }, Now());
+	return Out;
+}
+
+bool FBbsStore::Announce(int64_t UserId, const std::string& Text)
+{
+	Run(TEXT("DELETE FROM announcements WHERE ends_at <= ?"), Now());
+	return !Text.empty() && Run(TEXT("INSERT INTO announcements(player_id, text, posted_at, ends_at) VALUES(?, ?, ?, ?)"), int64(UserId), ToFString(Text), Now(), Now() + int64(Limits.AnnouncementDays) * 86400);
+}
+
+bool FBbsStore::DeleteAnnouncement(int64_t Id)
+{
+	return Run(TEXT("DELETE FROM announcements WHERE id = ?"), int64(Id));
+}
+
+int64_t FBbsStore::SeenAnnouncement(int64_t UserId)
+{
+	return Count(TEXT("SELECT seen_announcement FROM players WHERE id = ?"), UserId);
+}
+
+void FBbsStore::SetSeenAnnouncement(int64_t UserId, int64_t Id)
+{
+	Run(TEXT("UPDATE players SET seen_announcement = MAX(seen_announcement, ?) WHERE id = ?"), int64(Id), int64(UserId));
+}
+
+FString FBbsStore::NewAnnouncement(int64 PlayerId)
+{
+	FString Out;
+	Query(TEXT("SELECT a.text FROM announcements a LEFT JOIN players p ON p.id = ? WHERE a.ends_at > ? AND a.id > IFNULL(p.seen_announcement, 0) ORDER BY a.id DESC LIMIT 1"),
+		  [&Out](const FSQLitePreparedStatement& Row) { Row.GetColumnValueByIndex(0, Out); }, PlayerId, Now());
+	return Out;
 }
 
 bool FBbsStore::HasGroupLog()

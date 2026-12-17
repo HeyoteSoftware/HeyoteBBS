@@ -338,6 +338,16 @@ struct Event
 constexpr int64_t kEventShown = 3 * 3600;
 constexpr int64_t kEventSoon = 15 * 60;
 
+// What the server's staff tell everyone.
+struct Announcement
+{
+	int64_t Id = 0;
+	User By;
+	std::string Text;
+	int64_t PostedAt = 0;
+	int64_t EndsAt = 0;
+};
+
 class Store
 {
 public:
@@ -401,6 +411,14 @@ public:
 	virtual bool DeleteEvent(int64_t EventId) = 0;
 	virtual bool SetComing(int64_t UserId, int64_t EventId, bool Coming) = 0;
 	virtual std::vector<User> Coming(int64_t EventId) = 0;
+
+	// Those that haven't ended, newest first.
+	virtual std::vector<Announcement> Announcements() = 0;
+	virtual bool Announce(int64_t UserId, const std::string& Text) = 0;
+	virtual bool DeleteAnnouncement(int64_t Id) = 0;
+	// The last one that this player has seen. 0 is none.
+	virtual int64_t SeenAnnouncement(int64_t UserId) = 0;
+	virtual void SetSeenAnnouncement(int64_t UserId, int64_t Id) = 0;
 
 	// Whether a group gets a post each day about what happened to it.
 	virtual bool LogReports(int64_t SystemId) = 0;
@@ -543,7 +561,7 @@ public:
 private:
 	enum class View { Main, News, Boards, Messages, Read, Mailbox, ReadMail, Online, To, Subject, Body, Network, Manage, Carry, SystemName, BoardName, Members, MemberRights, Look,
 		Staff, Reports, OneReport, Players, OnePlayer, FindPlayer, Log, ServerBoards, ServerBoard, Move, OfferTo, GroupBoards,
-		Trade, OneOffer, OfferItem, OfferPrice, FindOffer, PollQuestion, PollChoice, Calendar, OneEvent, EventTitle, EventWhen, EventPlace, Find, Found };
+		Trade, OneOffer, OfferItem, OfferPrice, FindOffer, PollQuestion, PollChoice, Calendar, OneEvent, EventTitle, EventWhen, EventPlace, Find, Found, Announce, Announcements };
 	static bool IsField(View V);
 	struct Line { size_t Start; size_t End; };
 	struct MenuItem { char32_t Key; std::string Text; int New; };
@@ -655,6 +673,13 @@ private:
 	// The message to read after this one or before it, through one conversation and then the next. -1 if there is none.
 	int After(int Index) const;
 	int Before(int Index) const;
+	// Shows those that the player hasn't seen, the oldest first. False if there are none.
+	bool ShowUnseen();
+	void ShowNewsFirst();
+	void KeyAnnounce(char32_t K);
+	void KeyAnnouncements(char32_t K);
+	void DrawAnnounce();
+	void DrawAnnouncements();
 	void StartFind();
 	void FindEntered(const std::string& Text);
 	void KeyFound(char32_t K);
@@ -802,6 +827,11 @@ private:
 	int64_t RenameId_ = 0;
 	// What is being answered on a board. 0 is a new message.
 	int64_t ReplyTo_ = 0;
+	std::vector<Announcement> Announcements_;
+	Announcement Announcement_;
+	// It came by itself, before anything else.
+	bool AnnounceFirst_ = false;
+	bool WritingAnnouncement_ = false;
 	std::vector<Message> Found_;
 	std::string FindText_;
 	int FoundIndex_ = 0;

@@ -186,6 +186,10 @@ FString UBbsPlayerComponent::GetNewsFor(const ABbsDevice* Device) const
 	{
 		return FString();
 	}
+	if (!News.Announcement.IsEmpty())
+	{
+		return TEXT("ANNOUNCEMENT");
+	}
 	if (!News.Event.IsEmpty())
 	{
 		return TEXT("EVENT SOON");
@@ -201,7 +205,7 @@ void UBbsPlayerComponent::OnRep_News(const FBbsNews& Old)
 {
 	const APlayerController* Player = GetPlayer();
 	const double Now = FPlatformTime::Seconds();
-	const bool bEvent = !News.Event.IsEmpty() && News.Event != Old.Event;
+	const bool bEvent = (!News.Event.IsEmpty() && News.Event != Old.Event) || (!News.Announcement.IsEmpty() && News.Announcement != Old.Announcement);
 	if (News.bSilent || (News.Mail <= Old.Mail && News.Posts <= Old.Posts && !bEvent) || !Player || !Player->IsLocalController() || Now - LastChimeAt < SecondsBetweenChimes)
 	{
 		return;
@@ -429,9 +433,20 @@ void UBbsPlayerComponent::UpdateNews()
 		}
 	}
 	// Every time, as they may play another character now.
-	PlayerNumber = Bbs->FindPlayer(GetPlayer(), KnownProof);
+	bool bNewcomer = false;
+	PlayerNumber = Bbs->FindPlayer(GetPlayer(), KnownProof, &bNewcomer);
+	const bool bMember = PlayerNumber != 0 && Store->GetStanding(PlayerNumber).BannedUntil == 0;
 	FBbsNews New;
-	if (PlayerNumber != 0 && Store->GetStanding(PlayerNumber).BannedUntil == 0)
+	if (bMember || bNewcomer)
+	{
+		// Its first line, without colors. The rest is on the devices.
+		New.Announcement = ToFString(bbs::Encode(bbs::ReadCodes(bbs::Decode(ToUtf8(Store->NewAnnouncement(PlayerNumber))), false).Text));
+		if (int32 End = 0; New.Announcement.FindChar(TEXT('\n'), End))
+		{
+			New.Announcement.LeftInline(End);
+		}
+	}
+	if (bMember)
 	{
 		New.bSilent = Store->IsSilent(PlayerNumber);
 		New.Mail = Store->NewMail(PlayerNumber);
@@ -445,6 +460,10 @@ void UBbsPlayerComponent::UpdateNews()
 	}
 	if (!(New == News))
 	{
+		if (!New.Announcement.IsEmpty() && New.Announcement != News.Announcement)
+		{
+			ClientNotice(TEXT("To all players: ") + New.Announcement);
+		}
 		if (!New.Event.IsEmpty() && New.Event != News.Event)
 		{
 			ClientNotice(TEXT("Starting soon: ") + New.Event);

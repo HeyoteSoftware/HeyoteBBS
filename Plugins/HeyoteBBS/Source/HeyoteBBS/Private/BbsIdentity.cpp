@@ -45,6 +45,7 @@ void UBbsSettings::ClampLimits()
 	AtLeast(OfferDays, 1, 365);
 	AtLeast(PollDays, 1, 365);
 	AtLeast(MaxEventsPerCalendar, 0, 200);
+	AtLeast(AnnouncementDays, 1, 365);
 	AtLeast(MaxMessagesPerBoard, 1);
 	AtLeast(MaxMessagesOnServer, 0);
 	AtLeast(MaxMailPerPlayer, 1);
@@ -75,6 +76,7 @@ int32 UBbsSettings::WriteMissingLimits(const FString& ConfigFile) const
 		{TEXT("OfferDays"), TEXT("Days that an offer stays on the trade board, 1 to 365.")},
 		{TEXT("PollDays"), TEXT("Days that players can vote in a poll, 1 to 365.")},
 		{TEXT("MaxEventsPerCalendar"), TEXT("Events on the server's calendar, and on each group's. 0 is no calendar.")},
+		{TEXT("AnnouncementDays"), TEXT("Days that the staff's announcements are shown to players who haven't seen them, 1 to 365.")},
 		{TEXT("MaxBoardsPerGroup"), TEXT("Boards that each group, such as a tribe, can host, 1 to 50.")},
 		{TEXT("MaxMessagesPerGroup"), TEXT("Messages on all of a group's boards together. 0 is no limit.")},
 		{TEXT("MaxVisitorShare"), TEXT("How much of a group's full boards visitors can take up, in percent.")},
