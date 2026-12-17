@@ -270,6 +270,10 @@ struct Message
 	bool Unread = false;
 	// A pinned post, or mail that its reader saved. It is only dropped for age when everything else has been.
 	bool Kept = false;
+	// The message that started the conversation, which may be gone. 0 for mail.
+	int64_t Thread = 0;
+	// Only filled in by searches.
+	int64_t BoardId = 0;
 	// Not filled in by lists.
 	std::string Body;
 };
@@ -298,6 +302,7 @@ struct Poll
 	}
 };
 constexpr size_t kMaxChoices = 8;
+constexpr size_t kMaxFound = 100;
 constexpr int kMaxChoice = 28;
 
 // Something a player sells or wants, on the trade board. The players hand it over themselves, in the game.
@@ -341,12 +346,15 @@ public:
 	// The boards that a system hosts or carries.
 	virtual std::vector<Board> Boards(int64_t UserId, int64_t SystemId = kMainSystem) = 0;
 	// Pinned ones and then the rest, each newest first, without the text.
+	// The conversation with the newest message first, and in each the oldest first.
 	virtual std::vector<Message> Messages(int64_t UserId, int64_t BoardId) = 0;
+	// Those with this in the subject, the text or the author's name, newest first. Without Boards it is the player's mail.
+	virtual std::vector<Message> Search(int64_t UserId, const std::vector<int64_t>& Boards, const std::string& Text) = 0;
 	// Also marks it as read.
 	virtual std::optional<Message> Read(int64_t UserId, int64_t MessageId) = 0;
 	// GroupKey is the group that the player is in now, if any. The limits treat a player without one as a group.
-	// With Choices it is a poll.
-	virtual bool Post(int64_t UserId, int64_t BoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey = {}, const std::vector<std::string>& Choices = {}) = 0;
+	// With Choices it is a poll. ReplyTo is a message on the same board.
+	virtual bool Post(int64_t UserId, int64_t BoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey = {}, const std::vector<std::string>& Choices = {}, int64_t ReplyTo = 0) = 0;
 	// Nothing if the message isn't a poll.
 	virtual std::optional<Poll> GetPoll(int64_t UserId, int64_t MessageId) = 0;
 	// Those on a board that haven't ended, and that this player's account hasn't voted in. Without the text.
@@ -535,7 +543,7 @@ public:
 private:
 	enum class View { Main, News, Boards, Messages, Read, Mailbox, ReadMail, Online, To, Subject, Body, Network, Manage, Carry, SystemName, BoardName, Members, MemberRights, Look,
 		Staff, Reports, OneReport, Players, OnePlayer, FindPlayer, Log, ServerBoards, ServerBoard, Move, OfferTo, GroupBoards,
-		Trade, OneOffer, OfferItem, OfferPrice, FindOffer, PollQuestion, PollChoice, Calendar, OneEvent, EventTitle, EventWhen, EventPlace };
+		Trade, OneOffer, OfferItem, OfferPrice, FindOffer, PollQuestion, PollChoice, Calendar, OneEvent, EventTitle, EventWhen, EventPlace, Find, Found };
 	static bool IsField(View V);
 	struct Line { size_t Start; size_t End; };
 	struct MenuItem { char32_t Key; std::string Text; int New; };
@@ -641,6 +649,16 @@ private:
 	void KeyNews(char32_t K);
 	void FindNews();
 	void OpenNews(const NewsItem& Item);
+	// From a list that isn't of one board. They say so if it is gone.
+	bool GoToBoard(int64_t BoardId);
+	bool OpenById(View List, int64_t Id);
+	// The message to read after this one or before it, through one conversation and then the next. -1 if there is none.
+	int After(int Index) const;
+	int Before(int Index) const;
+	void StartFind();
+	void FindEntered(const std::string& Text);
+	void KeyFound(char32_t K);
+	void DrawFound();
 	void DrawNews();
 	void KeyBoards(char32_t K);
 	void KeyMessages(char32_t K);
@@ -782,6 +800,14 @@ private:
 	int64_t GiveId_ = 0;
 	// The server's board that is getting another name. 0 for a new one.
 	int64_t RenameId_ = 0;
+	// What is being answered on a board. 0 is a new message.
+	int64_t ReplyTo_ = 0;
+	std::vector<Message> Found_;
+	std::string FindText_;
+	int FoundIndex_ = 0;
+	View FindBack_ = View::Boards;
+	// Reading something that was found, so leaving it goes back to what else was.
+	bool FromFound_ = false;
 	std::vector<NewsItem> News_;
 	// What is new came before the menu, so leaving it is logging off.
 	bool NewsFirst_ = false;

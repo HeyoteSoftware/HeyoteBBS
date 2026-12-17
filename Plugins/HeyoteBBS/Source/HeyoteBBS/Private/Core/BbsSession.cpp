@@ -422,7 +422,7 @@ bool Session::IsField(View V)
 {
 	return V == View::To || V == View::Subject || V == View::SystemName || V == View::BoardName || V == View::FindPlayer || V == View::OfferTo || V == View::ServerBoard ||
 		   V == View::OfferItem || V == View::OfferPrice || V == View::FindOffer || V == View::PollQuestion || V == View::PollChoice || V == View::EventTitle ||
-		   V == View::EventWhen || V == View::EventPlace;
+		   V == View::EventWhen || V == View::EventPlace || V == View::Find;
 }
 
 void Session::Key(char32_t K)
@@ -473,6 +473,7 @@ void Session::Key(char32_t K)
 	{
 	case View::Main: KeyMain(K); break;
 	case View::News: KeyNews(K); break;
+	case View::Found: KeyFound(K); break;
 	case View::Boards: KeyBoards(K); break;
 	case View::Messages:
 	case View::Mailbox: KeyMessages(K); break;
@@ -515,6 +516,7 @@ void Session::Open(View V)
 {
 	// Once they have been anywhere else, it is a screen like any other.
 	NewsFirst_ = NewsFirst_ && V == View::News;
+	FromFound_ = false;
 	View_ = V;
 	DeleteArmed_ = ReportArmed_ = ActionArmed_ = false;
 	if (V == View::Main || V == View::Boards || V == View::News)
@@ -536,6 +538,10 @@ void Session::Open(View V)
 	{
 		Items_ = V == View::Mailbox ? Store_.Mail(User_.Id) : Store_.Messages(User_.Id, Boards_[static_cast<size_t>(BoardIndex_)].Id);
 		Selected_ = std::clamp(ItemIndex_, 0, std::max(0, static_cast<int>(Items_.size()) - 1));
+	}
+	else if (V == View::Found)
+	{
+		Selected_ = std::clamp(FoundIndex_, 0, std::max(0, static_cast<int>(Found_.size()) - 1));
 	}
 	else if (V == View::Calendar)
 	{
@@ -880,20 +886,9 @@ void Session::KeyNews(char32_t K)
 void Session::OpenNews(const NewsItem& Item)
 {
 	using What = NewsItem::What;
-	const auto OpenIn = [this](View List, int64_t Id) {
-		ItemIndex_ = 0;
-		Open(List);
-		const auto Found = std::find_if(Items_.begin(), Items_.end(), [Id](const Message& M) { return M.Id == Id; });
-		if (Found == Items_.end())
-		{
-			Say("That message has been deleted.", true);
-			return;
-		}
-		OpenItem(static_cast<int>(Found - Items_.begin()));
-	};
 	switch (Item.Kind)
 	{
-	case What::Mail: OpenIn(View::Mailbox, Item.Id); break;
+	case What::Mail: OpenById(View::Mailbox, Item.Id); break;
 	case What::Mailbox:
 		ItemIndex_ = 0;
 		Open(View::Mailbox);
@@ -934,25 +929,186 @@ void Session::OpenNews(const NewsItem& Item)
 		break;
 	case What::Poll:
 	case What::Board:
-	{
-		Open(View::Boards);
-		const auto Found = std::find_if(Boards_.begin(), Boards_.end(), [&Item](const Board& B) { return B.Id == Item.BoardId; });
-		if (Found == Boards_.end())
+		if (GoToBoard(Item.BoardId) && Item.Kind == What::Poll)
 		{
-			Say("That board is no longer here.", true);
-			break;
+			OpenById(View::Messages, Item.Id);
 		}
-		Selected_ = BoardIndex_ = static_cast<int>(Found - Boards_.begin());
-		if (Item.Kind == What::Poll)
-		{
-			OpenIn(View::Messages, Item.Id);
-			break;
-		}
-		ItemIndex_ = 0;
-		Open(View::Messages);
 		break;
 	}
+}
+
+bool Session::GoToBoard(int64_t BoardId)
+{
+	Open(View::Boards);
+	const auto Found = std::find_if(Boards_.begin(), Boards_.end(), [BoardId](const Board& B) { return B.Id == BoardId; });
+	if (Found == Boards_.end())
+	{
+		Say("That board is no longer here.", true);
+		return false;
 	}
+	BoardIndex_ = static_cast<int>(Found - Boards_.begin());
+	ItemIndex_ = 0;
+	Open(View::Messages);
+	return true;
+}
+
+bool Session::OpenById(View List, int64_t Id)
+{
+	ItemIndex_ = 0;
+	Open(List);
+	const auto Found = std::find_if(Items_.begin(), Items_.end(), [Id](const Message& M) { return M.Id == Id; });
+	if (Found == Items_.end())
+	{
+		Say("That message has been deleted.", true);
+		return false;
+	}
+	OpenItem(static_cast<int>(Found - Items_.begin()));
+	return View_ != List;
+}
+
+int Session::After(int Index) const
+{
+	const auto Same = [this](int A, int B) { return Items_[static_cast<size_t>(A)].Thread != 0 && Items_[static_cast<size_t>(A)].Thread == Items_[static_cast<size_t>(B)].Thread; };
+	if (Index + 1 < static_cast<int>(Items_.size()) && Same(Index, Index + 1))
+	{
+		return Index + 1;
+	}
+	// The newest conversation is at the top, so the next one is above this one, from its start.
+	int At = Index;
+	while (At > 0 && Same(At - 1, Index))
+	{
+		--At;
+	}
+	for (--At; At > 0 && Same(At - 1, At); --At)
+	{
+	}
+	return At;
+}
+
+int Session::Before(int Index) const
+{
+	const int Count = static_cast<int>(Items_.size());
+	const auto Same = [this](int A, int B) { return Items_[static_cast<size_t>(A)].Thread != 0 && Items_[static_cast<size_t>(A)].Thread == Items_[static_cast<size_t>(B)].Thread; };
+	if (Index > 0 && Same(Index - 1, Index))
+	{
+		return Index - 1;
+	}
+	// The end of the one below.
+	int At = Index + 1;
+	while (At < Count && Same(Index, At))
+	{
+		++At;
+	}
+	while (At + 1 < Count && Same(At, At + 1))
+	{
+		++At;
+	}
+	return At < Count ? At : -1;
+}
+
+void Session::StartFind()
+{
+	FindBack_ = View_;
+	NameText_.clear();
+	View_ = View::Find;
+}
+
+void Session::FindEntered(const std::string& Text)
+{
+	if (Decode(Text).size() < 2)
+	{
+		Say("Type two letters or more.", true);
+		return;
+	}
+	std::vector<int64_t> Ids;
+	if (FindBack_ != View::Mailbox)
+	{
+		// Those they can read now, not when the list was made.
+		Open(View::Boards);
+		for (const Board& B : Boards_)
+		{
+			Ids.push_back(B.Id);
+		}
+		if (Ids.empty())
+		{
+			Say("There are no boards here.", true);
+			return;
+		}
+		// The list they came from may be of a board that is gone.
+		BoardIndex_ = std::clamp(BoardIndex_, 0, static_cast<int>(Boards_.size()) - 1);
+	}
+	Found_ = Store_.Search(User_.Id, Ids, Text);
+	FindText_ = Text;
+	FoundIndex_ = 0;
+	Open(View::Found);
+}
+
+void Session::KeyFound(char32_t K)
+{
+	const bool bMoved = MoveSelection(K, static_cast<int>(Found_.size()));
+	FoundIndex_ = Selected_;
+	if (bMoved)
+	{
+		return;
+	}
+	switch (Lower(K))
+	{
+	case key::Enter:
+		if (!Found_.empty())
+		{
+			Message& Item = Found_[static_cast<size_t>(Selected_)];
+			if (FindBack_ == View::Mailbox ? OpenById(View::Mailbox, Item.Id) : GoToBoard(Item.BoardId) && OpenById(View::Messages, Item.Id))
+			{
+				Item.Unread = false;
+				FromFound_ = true;
+			}
+		}
+		break;
+	case U'f':
+	{
+		const View Back = FindBack_;
+		StartFind();
+		FindBack_ = Back;
+		break;
+	}
+	case key::Escape:
+	case U'q': Open(FindBack_); break;
+	default: break;
+	}
+}
+
+void Session::DrawFound()
+{
+	const bool bMail = FindBack_ == View::Mailbox;
+	const int W = Screen_.Columns();
+	const int Count = static_cast<int>(Found_.size());
+	Screen_.Put(1, 1, (static_cast<size_t>(Count) >= kMaxFound ? "The newest " + std::to_string(Count) : std::to_string(Count)) + " with: " + FindText_, kLabel);
+	if (Count == 0)
+	{
+		Screen_.Put(2, FirstRow() + 1, "Nothing was found.", kNormal);
+	}
+	const int Top = ListTop(Selected_, Count);
+	const int AuthorWidth = W >= 60 ? 20 : 11;
+	const int PlaceX = W >= 60 ? W - 17 : W;
+	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
+	{
+		const Message& Item = Found_[static_cast<size_t>(i)];
+		const int Y = FirstRow() + i - Top;
+		const bool bSelected = i == Selected_;
+		if (bSelected)
+		{
+			Screen_.Fill(Y, kSelected);
+		}
+		Screen_.Put(1, Y, Item.Unread ? "*" : " ", bSelected ? kSelected : kNew);
+		Screen_.Put(3, Y, Item.Author, bSelected ? kSelected : kLabel, AuthorWidth);
+		Screen_.Put(4 + AuthorWidth, Y, Item.Subject, bSelected ? kSelected : Item.Unread ? kBright : kNormal, PlaceX - AuthorWidth - 5);
+		const auto B = std::find_if(Boards_.begin(), Boards_.end(), [&Item](const Board& Each) { return Each.Id == Item.BoardId; });
+		if (PlaceX < W)
+		{
+			Screen_.Put(PlaceX, Y, bMail || B == Boards_.end() ? Host_.FormatTime(Item.PostedAt) : B->Name, bSelected ? kSelected : kDim, 16);
+		}
+	}
+	Help_ = std::string(Count > 0 ? "Enter:Read  " : "") + "F:Find something else  Q:Back";
 }
 
 void Session::DrawNews()
@@ -1342,6 +1498,10 @@ void Session::KeyBoards(char32_t K)
 	{
 		Open(View::Main);
 	}
+	else if (Lower(K) == U'f' && !Boards_.empty())
+	{
+		StartFind();
+	}
 	else if (K == key::Enter && !Boards_.empty())
 	{
 		BoardIndex_ = Selected_;
@@ -1386,8 +1546,13 @@ void Session::KeyMessages(char32_t K)
 	}
 	else if (Lower(K) == U'n')
 	{
-		// The list is newest first, so the oldest unread one is the last.
-		for (int i = static_cast<int>(Items_.size()) - 1; i >= 0; --i)
+		// From the start of the oldest conversation, which is the last in the list.
+		int First = static_cast<int>(Items_.size()) - 1;
+		while (First > 0 && Items_[static_cast<size_t>(First)].Thread != 0 && Items_[static_cast<size_t>(First - 1)].Thread == Items_[static_cast<size_t>(First)].Thread)
+		{
+			--First;
+		}
+		for (int i = First; i >= 0; i = After(i))
 		{
 			if (Items_[static_cast<size_t>(i)].Unread)
 			{
@@ -1401,11 +1566,16 @@ void Session::KeyMessages(char32_t K)
 	{
 		To_ = User{};
 		SubjectText_.clear();
+		ReplyTo_ = 0;
 		Compose(bMail, View_);
 	}
 	else if (!bMail && Lower(K) == U'v')
 	{
 		StartPoll();
+	}
+	else if (Lower(K) == U'f')
+	{
+		StartFind();
 	}
 }
 
@@ -1450,15 +1620,14 @@ void Session::KeyRead(char32_t K)
 	case key::PageUp: Scroll_ -= ListRows() - 3; return;
 	case key::PageDown: Scroll_ += ListRows() - 3; return;
 	case key::Escape:
-	case U'q': Open(ListView); return;
-	// The list is newest first, after the pinned ones, so the next message is the one before it.
+	case U'q': Open(FromFound_ ? View::Found : ListView); return;
 	case key::Right:
 	case U'n':
-		if (ItemIndex_ > 0) { OpenItem(ItemIndex_ - 1); } else { Say("That was the top of the list."); }
+		if (const int Next = After(ItemIndex_); Next >= 0) { OpenItem(Next); } else { Say("That was the top of the list."); }
 		return;
 	case key::Left:
 	case U'p':
-		if (ItemIndex_ + 1 < static_cast<int>(Items_.size())) { OpenItem(ItemIndex_ + 1); } else { Say("That was the end of the list."); }
+		if (const int Last = Before(ItemIndex_); Last >= 0) { OpenItem(Last); } else { Say("That was the end of the list."); }
 		return;
 	case key::Copy:
 		// Without the colors, as it is most likely for another program.
@@ -1481,6 +1650,7 @@ void Session::KeyRead(char32_t K)
 			const std::string Subject = Current_.Subject.starts_with("Re: ") ? Current_.Subject : "Re: " + Current_.Subject;
 			SubjectText_ = Decode(Subject).substr(0, static_cast<size_t>(Host_.MaxSubject));
 			To_ = User{Current_.AuthorId, Current_.Author};
+			ReplyTo_ = Current_.Id;
 			Compose(bMail || Lower(K) == U'm', View_);
 		}
 		return;
@@ -2231,11 +2401,12 @@ void Session::KeyField(char32_t K)
 	const bool bTrade = View_ == View::OfferItem || View_ == View::OfferPrice || View_ == View::FindOffer;
 	const bool bPoll = View_ == View::PollQuestion || View_ == View::PollChoice;
 	const bool bEvent = View_ == View::EventTitle || View_ == View::EventWhen || View_ == View::EventPlace;
-	std::u32string& Field = bName || bFind || bTrade || bPoll || bEvent ? NameText_ : bTo ? ToText_ : SubjectText_;
-	const int Max = bName ? 24 : bTo || bFind ? 40 : View_ == View::PollChoice ? kMaxChoice : View_ == View::PollQuestion ? Host_.MaxSubject - 6 : Host_.MaxSubject;
+	const bool bSearch = View_ == View::Find;
+	std::u32string& Field = bName || bFind || bTrade || bPoll || bEvent || bSearch ? NameText_ : bTo ? ToText_ : SubjectText_;
+	const int Max = bName ? 24 : bTo || bFind || bSearch ? 40 : View_ == View::PollChoice ? kMaxChoice : View_ == View::PollQuestion ? Host_.MaxSubject - 6 : Host_.MaxSubject;
 	if (K == key::Escape)
 	{
-		Open(bEvent ? View::Calendar : bPoll ? View::Messages : bTrade ? View::Trade : bOffer ? (GiveId_ != 0 ? View::GroupBoards : View::Move) : bFind ? View::Players : View_ == View::ServerBoard ? View::ServerBoards : bName ? View::Manage : WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
+		Open(bSearch ? FindBack_ : bEvent ? View::Calendar : bPoll ? View::Messages : bTrade ? View::Trade : bOffer ? (GiveId_ != 0 ? View::GroupBoards : View::Move) : bFind ? View::Players : View_ == View::ServerBoard ? View::ServerBoards : bName ? View::Manage : WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
 		Say("Cancelled.");
 	}
 	else if (K == key::Back)
@@ -2251,6 +2422,11 @@ void Session::KeyField(char32_t K)
 		if (bTrade || bPoll || bEvent)
 		{
 			bEvent ? EventEntered(Text) : bPoll ? PollEntered(Text) : TradeEntered(Text);
+			return;
+		}
+		if (bSearch)
+		{
+			FindEntered(Text);
 			return;
 		}
 		if (bOffer)
@@ -2840,7 +3016,7 @@ void Session::Finish()
 	const std::string Filtered = Filter(Body);
 	const int64_t BoardId = WritingMail_ ? 0 : Boards_[static_cast<size_t>(BoardIndex_)].Id;
 	const int64_t ToId = WritingMail_ ? To_.Id : 0;
-	const bool bSent = WritingMail_ ? Store_.SendMail(User_.Id, ToId, Subject, Filtered) : Store_.Post(User_.Id, BoardId, Subject, Filtered, Host_.UserGroup.Key);
+	const bool bSent = WritingMail_ ? Store_.SendMail(User_.Id, ToId, Subject, Filtered) : Store_.Post(User_.Id, BoardId, Subject, Filtered, Host_.UserGroup.Key, {}, ReplyTo_);
 	if (!bSent)
 	{
 		Say(WritingMail_ ? "That player is not accepting your mail." : "Unable to post that.", true);
@@ -2848,6 +3024,12 @@ void Session::Finish()
 	}
 	ItemIndex_ = 0;
 	Open(WritingMail_ ? (WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::Trade ? View::Trade : View::Mailbox) : View::Messages);
+	if (!WritingMail_ && !Items_.empty())
+	{
+		// An answer isn't at the top of the list, and neither is a new message when others are pinned.
+		const auto Newest = std::max_element(Items_.begin(), Items_.end(), [](const Message& A, const Message& B) { return A.Id < B.Id; });
+		Selected_ = ItemIndex_ = static_cast<int>(Newest - Items_.begin());
+	}
 	Say(WritingMail_ ? "Sent to " + NameAndNumber(To_.Name, To_.Id) + "." : "Posted.");
 	Host_.Written(ToId, BoardId);
 }
@@ -2874,6 +3056,7 @@ void Session::Draw()
 	{
 	case View::Main: DrawMain(); break;
 	case View::News: DrawNews(); break;
+	case View::Found: DrawFound(); break;
 	case View::Boards: DrawBoards(); break;
 	case View::Messages:
 	case View::Mailbox: DrawMessages(); break;
@@ -2913,6 +3096,7 @@ void Session::Draw()
 	case View::EventTitle:
 	case View::EventWhen:
 	case View::EventPlace:
+	case View::Find:
 	case View::ServerBoard: DrawField(); break;
 	case View::Body: DrawBody(); break;
 	}
@@ -3149,7 +3333,7 @@ void Session::DrawBoards()
 			Screen_.Put(NameWidth + 13, Y, bFromNetwork ? "Network board from " + B.SystemName : B.Description, bSelected ? kSelected : kNormal);
 		}
 	}
-	Help_ = Has(System_.Id, right::Boards) || (System_.Id == kMainSystem && Level() >= level::Sysop) ? "Enter:Open  A:Add a board  Q:Back" : "Enter:Open  Q:Back";
+	Help_ = Has(System_.Id, right::Boards) || (System_.Id == kMainSystem && Level() >= level::Sysop) ? "Enter:Open  F:Find  A:Add a board  Q:Back" : "Enter:Open  F:Find  Q:Back";
 }
 
 void Session::DrawMessages()
@@ -3181,17 +3365,25 @@ void Session::DrawMessages()
 		Screen_.Put(4, Y, Item.Author, bSelected ? kSelected : kLabel, AuthorWidth);
 		const int SubjectX = 5 + AuthorWidth;
 		const int DateX = W >= 60 ? W - 17 : W;
-		Screen_.Put(SubjectX, Y, Item.Subject, bSelected ? kSelected : Item.Unread ? kBright : kNormal, DateX - SubjectX - 1);
+		// Answers are under what they answer, which has their number.
+		const auto Same = [this, &Item](int Other) { return Item.Thread != 0 && Items_[static_cast<size_t>(Other)].Thread == Item.Thread; };
+		const bool bAnswer = i > 0 && Same(i - 1);
+		int Answers = 0;
+		while (!bAnswer && i + Answers + 1 < Count && Same(i + Answers + 1))
+		{
+			++Answers;
+		}
+		Screen_.Put(SubjectX, Y, (bAnswer ? "  " : Answers > 0 ? "(+" + std::to_string(Answers) + ") " : "") + Item.Subject, bSelected ? kSelected : Item.Unread ? kBright : kNormal, DateX - SubjectX - 1);
 		if (DateX < W)
 		{
 			Screen_.Put(DateX, Y, Host_.FormatTime(Item.PostedAt), bSelected ? kSelected : kDim, 16);
 		}
 	}
 	const std::string Write = bMail ? "W:Write" : !CanPost(Boards_[static_cast<size_t>(BoardIndex_)]) ? "" : W >= 60 ? "P:Post a new message" : "P:Post";
-	Help_ = Write + (Write.empty() ? "" : "  ") + "Enter:Read  N:Next unread  Q:Back";
+	Help_ = Write + (Write.empty() ? "" : "  ") + "Enter:Read  N:Next unread  F:Find  Q:Back";
 	if (!bMail && !Write.empty())
 	{
-		Help_ = W >= 60 ? "P:Post a new message  V:Start a poll  Enter:Read  N:Next unread  Q:Back" : "P:Post V:Poll Enter N:Next unread Q:Back";
+		Help_ = W >= 60 ? "P:Post a message  V:Start a poll  Enter:Read  N:Next unread  F:Find  Q:Back" : "P:Post V:Poll N:Next unread F:Find Q:Back";
 	}
 }
 
@@ -3249,7 +3441,13 @@ void Session::DrawField()
 	const bool bTrade = View_ == View::OfferItem || View_ == View::OfferPrice || View_ == View::FindOffer;
 	const bool bPoll = View_ == View::PollQuestion || View_ == View::PollChoice;
 	const bool bEvent = View_ == View::EventTitle || View_ == View::EventWhen || View_ == View::EventPlace;
-	if (bEvent)
+	const bool bSearch = View_ == View::Find;
+	if (bSearch)
+	{
+		Screen_.Put(1, 1, FindBack_ == View::Mailbox ? "Find private mail" : "Find messages on " + System_.Name, kLabel);
+		Screen_.Put(1, 3, "Part of the subject, the text or a name:", kNormal);
+	}
+	else if (bEvent)
 	{
 		Screen_.Put(1, 1, View_ == View::EventTitle ? "Add to the calendar of " + Event_.SystemName : Event_.Title, kLabel);
 		Screen_.Put(1, 3, View_ == View::EventTitle ? "What is it?" : View_ == View::EventWhen ? "When, in UTC?" : "Where, and what to bring (or nothing):", kNormal);
@@ -3284,7 +3482,7 @@ void Session::DrawField()
 		Screen_.Put(1, 1, bOffer ? (GiveId_ != 0 ? "Give it to a group" : "Offer your board") : bFind ? "Players" : bServer ? "The server's boards" : bName ? "Run the " + Host_.UserGroup.Name + " board" : WritingMail_ ? "Write private mail" : "Post to " + Boards_[static_cast<size_t>(BoardIndex_)].Name, kLabel);
 		Screen_.Put(1, 3, bOffer ? (GiveId_ != 0 ? "A player in that group:" : "Its leader (name, or number like #12):") : bFind ? "Part of a name, or a number like #12:" : bServer ? "Name of the board:" : View_ == View::SystemName ? "Name of your board on the network:" : bName ? "Name of the new board:" : bTo ? "To (name, or a number such as #12):" : "Subject:", kNormal);
 	}
-	const std::u32string& Field = bName || bTrade || bPoll || bEvent ? NameText_ : bTo ? ToText_ : SubjectText_;
+	const std::u32string& Field = bName || bTrade || bPoll || bEvent || bSearch ? NameText_ : bTo ? ToText_ : SubjectText_;
 	// Keep the end of the text in view.
 	const size_t Width = static_cast<size_t>(Screen_.Columns() - 3);
 	const size_t Start = Field.size() > Width ? Field.size() - Width : 0;

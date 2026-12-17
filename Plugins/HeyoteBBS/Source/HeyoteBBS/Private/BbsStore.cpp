@@ -9,7 +9,7 @@
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 
-static constexpr int32 SchemaVersion = 13;
+static constexpr int32 SchemaVersion = 14;
 
 static FString ToFString(const std::string& S)
 {
@@ -285,6 +285,15 @@ bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArra
 		}
 		bOk = bOk && Db.SetUserVersion(SchemaVersion);
 	}
+	if (Version < 14)
+	{
+		// The first message of the conversation. 0 is this one.
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE messages ADD COLUMN thread INTEGER NOT NULL DEFAULT 0"));
+		// Answers from before are known by their subject.
+		bOk = bOk && Db.Execute(TEXT("UPDATE messages SET thread = IFNULL((SELECT MAX(o.id) FROM messages o WHERE o.board_id = messages.board_id AND o.id < messages.id AND o.subject = substr(messages.subject, 5)), 0) "
+									 "WHERE subject LIKE 'Re: %'"));
+		bOk = bOk && Db.SetUserVersion(SchemaVersion);
+	}
 	bOk = bOk && Run(TEXT("DELETE FROM events WHERE starts_at <= ?"), Now() - int64(bbs::kEventShown));
 	bOk = bOk && Run(TEXT("DELETE FROM offers WHERE ends_at <= ?"), Now());
 	// What is kept about players isn't kept for longer than it is needed.
@@ -381,6 +390,48 @@ std::optional<bbs::Poll> FBbsStore::GetPoll(int64_t UserId, int64_t MessageId)
 		Query(TEXT("SELECT c.text, COUNT(v.account) FROM poll_choices c LEFT JOIN poll_votes v ON v.message_id = c.message_id AND v.choice = c.choice WHERE c.message_id = ? GROUP BY c.choice ORDER BY c.choice"),
 			  [&Out](const FSQLitePreparedStatement& Row) { Out->Choices.push_back({GetText(Row, 0), static_cast<int>(GetInt(Row, 1))}); }, int64(MessageId));
 	}
+	return Out;
+}
+
+static bbs::Message GetMessageRow(const FSQLitePreparedStatement& Row)
+{
+	bbs::Message M;
+	M.Id = GetInt(Row, 0);
+	M.AuthorId = GetInt(Row, 1);
+	M.Author = GetText(Row, 2);
+	M.Subject = GetText(Row, 3);
+	M.PostedAt = GetInt(Row, 4);
+	M.Unread = GetInt(Row, 5) != 0;
+	M.Kept = GetInt(Row, 6) != 0;
+	return M;
+}
+
+std::vector<bbs::Message> FBbsStore::Search(int64_t UserId, const std::vector<int64_t>& Boards, const std::string& Text)
+{
+	std::vector<bbs::Message> Out;
+	const auto Add = [&Out](const FSQLitePreparedStatement& Row) {
+		Out.push_back(GetMessageRow(Row));
+		Out.back().BoardId = GetInt(Row, 7);
+	};
+	const FString Words = ToFString(Text);
+	if (Boards.empty())
+	{
+		Query(TEXT("SELECT m.id, m.from_id, p.name, m.subject, m.sent_at, m.is_read = 0, m.saved, 0 FROM mail m JOIN players p ON p.id = m.from_id WHERE m.to_id = ?1 "
+				   "AND (instr(lower(m.subject), lower(?2)) > 0 OR instr(lower(m.body), lower(?2)) > 0 OR instr(lower(p.name), lower(?2)) > 0) ORDER BY m.id DESC LIMIT ?3"),
+			  Add, int64(UserId), Words, int32(bbs::kMaxFound));
+		return Out;
+	}
+	// Only numbers, so it is safe in the SQL.
+	FString List;
+	for (const int64_t Id : Boards)
+	{
+		List += FString::Printf(TEXT("%s%lld"), List.IsEmpty() ? TEXT("") : TEXT(","), static_cast<long long>(Id));
+	}
+	Query(*FString::Printf(TEXT("SELECT m.id, m.author_id, p.name, m.subject, m.posted_at, r.message_id IS NULL, m.pinned, m.board_id FROM messages m JOIN players p ON p.id = m.author_id "
+								"LEFT JOIN message_reads r ON r.message_id = m.id AND r.player_id = ?1 "
+								"WHERE m.board_id IN (%s) AND m.author_id NOT IN (SELECT other_id FROM blocks WHERE player_id = ?1) "
+								"AND (instr(lower(m.subject), lower(?2)) > 0 OR instr(lower(m.body), lower(?2)) > 0 OR instr(lower(p.name), lower(?2)) > 0) ORDER BY m.id DESC LIMIT ?3"), *List),
+		  Add, int64(UserId), Words, int32(bbs::kMaxFound));
 	return Out;
 }
 
@@ -853,26 +904,18 @@ void FBbsStore::SetRights(int64_t SystemId, int64_t UserId, int InRights)
 		int32(InRights & bbs::right::All), int64(SystemId), int64(UserId));
 }
 
-static bbs::Message GetMessageRow(const FSQLitePreparedStatement& Row)
-{
-	bbs::Message M;
-	M.Id = GetInt(Row, 0);
-	M.AuthorId = GetInt(Row, 1);
-	M.Author = GetText(Row, 2);
-	M.Subject = GetText(Row, 3);
-	M.PostedAt = GetInt(Row, 4);
-	M.Unread = GetInt(Row, 5) != 0;
-	M.Kept = GetInt(Row, 6) != 0;
-	return M;
-}
-
 std::vector<bbs::Message> FBbsStore::Messages(int64_t UserId, int64_t InBoardId)
 {
 	std::vector<bbs::Message> Out;
-	Query(TEXT("SELECT m.id, m.author_id, p.name, m.subject, m.posted_at, r.message_id IS NULL, m.pinned FROM messages m JOIN players p ON p.id = m.author_id "
+	Query(TEXT("SELECT id, author_id, name, subject, posted_at, unread, pinned, t FROM ("
+			   "SELECT m.id, m.author_id, p.name, m.subject, m.posted_at, r.message_id IS NULL AS unread, m.pinned, IIF(m.thread = 0, m.id, m.thread) AS t FROM messages m JOIN players p ON p.id = m.author_id "
 			   "LEFT JOIN message_reads r ON r.message_id = m.id AND r.player_id = ? "
-			   "WHERE m.board_id = ? AND m.author_id NOT IN (SELECT other_id FROM blocks WHERE player_id = ?) ORDER BY m.pinned DESC, m.id DESC"),
-		  [&Out](const FSQLitePreparedStatement& Row) { Out.push_back(GetMessageRow(Row)); }, int64(UserId), int64(InBoardId), int64(UserId));
+			   "WHERE m.board_id = ? AND m.author_id NOT IN (SELECT other_id FROM blocks WHERE player_id = ?)) "
+			   "ORDER BY MAX(pinned) OVER (PARTITION BY t) DESC, MAX(id) OVER (PARTITION BY t) DESC, id"),
+		  [&Out](const FSQLitePreparedStatement& Row) {
+			  Out.push_back(GetMessageRow(Row));
+			  Out.back().Thread = GetInt(Row, 7);
+		  }, int64(UserId), int64(InBoardId), int64(UserId));
 	return Out;
 }
 
@@ -984,13 +1027,14 @@ bool FBbsStore::DropOldMessages(int64 InBoardId, int64 NewId, const FString& Pos
 	return true;
 }
 
-bool FBbsStore::Post(int64_t UserId, int64_t InBoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey, const std::vector<std::string>& Choices)
+bool FBbsStore::Post(int64_t UserId, int64_t InBoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey, const std::vector<std::string>& Choices, int64_t ReplyTo)
 {
 	const FString Payer = CountsFor(UserId, GroupKey);
 	int64 NewId = 0;
 	bool bOk = Db.Execute(TEXT("BEGIN IMMEDIATE"));
-	bOk = bOk && Query(TEXT("INSERT INTO messages(board_id, author_id, subject, body, posted_at, counts_for) VALUES(?, ?, IFNULL(?, ''), IFNULL(?, ''), ?, ?) RETURNING id"),
-					   [&NewId](const FSQLitePreparedStatement& Row) { NewId = GetInt(Row, 0); }, int64(InBoardId), int64(UserId), ToFString(Subject), ToFString(Body), Now(), Payer);
+	bOk = bOk && Query(TEXT("INSERT INTO messages(board_id, author_id, subject, body, posted_at, counts_for, thread) VALUES(?1, ?2, IFNULL(?3, ''), IFNULL(?4, ''), ?5, ?6, "
+								"IFNULL((SELECT IIF(thread = 0, id, thread) FROM messages WHERE id = ?7 AND board_id = ?1), 0)) RETURNING id"),
+					   [&NewId](const FSQLitePreparedStatement& Row) { NewId = GetInt(Row, 0); }, int64(InBoardId), int64(UserId), ToFString(Subject), ToFString(Body), Now(), Payer, int64(ReplyTo));
 	bOk = bOk && NewId != 0;
 	// Your own post isn't new to you.
 	bOk = bOk && Run(TEXT("INSERT INTO message_reads(player_id, message_id) VALUES(?, ?)"), int64(UserId), NewId);

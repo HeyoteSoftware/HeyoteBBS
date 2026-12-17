@@ -835,6 +835,136 @@ bool FBbsWhatsNewTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsThreadTest, "HeyoteBBS.Threads", Flags)
+bool FBbsThreadTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const bbs::User Alex{T.Store.Login(TEXT("a"), TEXT("Alex")), "Alex"};
+	const bbs::User Blake{T.Store.Login(TEXT("b"), TEXT("Blake")), "Blake"};
+	const int64 General = T.Store.Boards(Alex.Id, 1)[0].Id;
+	const int64 News = T.Store.Boards(Alex.Id, 1)[1].Id;
+	const auto Subjects = [&](const bbs::User& Who) {
+		FString Out;
+		for (const bbs::Message& M : T.Store.Messages(Who.Id, General))
+		{
+			Out += UTF8_TO_TCHAR(M.Subject.c_str()) + FString(TEXT(","));
+		}
+		return Out;
+	};
+	const auto IdOf = [&](const char* Subject) {
+		for (const bbs::Message& M : T.Store.Messages(Alex.Id, General))
+		{
+			if (M.Subject == Subject)
+			{
+				return static_cast<int64>(M.Id);
+			}
+		}
+		return int64(0);
+	};
+	T.Store.Post(Alex.Id, General, "Water", "Where?");
+	T.Store.Post(Alex.Id, General, "Raid", "Tonight");
+	T.Store.Post(Blake.Id, General, "W1", "North", "", {}, IdOf("Water"));
+	TestEqual("The answer brings it to the top", Subjects(Alex), FString(TEXT("Water,W1,Raid,")));
+	// An answer to an answer is in the same conversation.
+	T.Store.Post(Alex.Id, General, "W2", "Thanks", "", {}, IdOf("W1"));
+	T.Store.Post(Blake.Id, General, "R1", "Yes", "", {}, IdOf("Raid"));
+	TestEqual("Each in its own order", Subjects(Alex), FString(TEXT("Raid,R1,Water,W1,W2,")));
+	T.Store.Post(Alex.Id, News, "Elsewhere", "x", "", {}, IdOf("Water"));
+	TestTrue("Not on another board", T.Store.Messages(Alex.Id, News)[0].Thread == T.Store.Messages(Alex.Id, News)[0].Id);
+
+	// Reading goes through one conversation, and then the next.
+	const bbs::User Cleo{T.Store.Login(TEXT("c"), TEXT("Cleo")), "Cleo"};
+	bbs::Session C(T.Store, MakeHost(), Cleo, bbs::Device{"Terminal"});
+	Type(C, "b\n");
+	TestTrue("Shows the number", Shows(C, "(+1) Raid") && Shows(C, "(+2) Water") && Shows(C, "  W1"));
+	Type(C, "n");
+	TestTrue("Starts with the oldest", Shows(C, "Where?"));
+	Type(C, "n");
+	TestTrue("Then its answer", Shows(C, "North"));
+	Type(C, "nn");
+	TestTrue("Then the next one", Shows(C, "Tonight"));
+	Type(C, "p");
+	TestTrue("And back", Shows(C, "Thanks"));
+	Type(C, "nn");
+	TestTrue("The last", Shows(C, "Yes"));
+	Type(C, "n");
+	TestTrue("No more", Shows(C, "top of the list"));
+	Type(C, "qn");
+	TestTrue("All read", Shows(C, "Nothing new."));
+
+	// An answer from the screen.
+	C.Key(bbs::key::Home);
+	C.Key(bbs::key::Down);
+	Type(C, "\nr");
+	Type(C, "Me too");
+	C.Key(bbs::key::Send);
+	TestEqual("Under it", Subjects(Cleo), FString(TEXT("Raid,R1,Re: R1,Water,W1,W2,")));
+	Type(C, "\n");
+	TestTrue("It is selected", Shows(C, "Me too"));
+	Type(C, "qpFresh\nNew one");
+	C.Key(bbs::key::Send);
+	TestTrue("A new one isn't an answer", Subjects(Cleo).StartsWith(TEXT("Fresh,Raid,")));
+
+	// The first one may be gone, and pins go for the whole conversation.
+	T.Store.SetPinned(IdOf("W1"), true);
+	T.Store.DeleteMessage(IdOf("Water"));
+	TestEqual("Still together", Subjects(Alex), FString(TEXT("W1,W2,Fresh,Raid,R1,Re: R1,")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsSearchTest, "HeyoteBBS.Search", Flags)
+bool FBbsSearchTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const bbs::User Alex{T.Store.Login(TEXT("a"), TEXT("Alex")), "Alex"};
+	const bbs::User Blake{T.Store.Login(TEXT("b"), TEXT("Blake")), "Blake"};
+	const int64 General = T.Store.Boards(Alex.Id, 1)[0].Id;
+	const int64 News = T.Store.Boards(Alex.Id, 1)[1].Id;
+	T.Store.Post(Alex.Id, General, "Water filters", "Who has some?");
+	T.Store.Post(Alex.Id, General, "Trade", "I have WATER for 100% of you");
+	T.Store.Post(Alex.Id, News, "Rules", "Keep the water clean");
+	T.Store.Post(Alex.Id, General, "Other", "Nothing");
+	T.Store.SendMail(Alex.Id, Blake.Id, "Secret", "The water is poisoned");
+	// A board that Blake can't read.
+	const int64 Wolves = T.Store.CreateSystem("w", "Wolves");
+	T.Store.Post(Alex.Id, T.Store.AddBoard(Wolves, "Den"), "Wolf water", "x", "w");
+
+	bbs::Session B(T.Store, MakeHost(), Blake, bbs::Device{"Terminal"});
+	Type(B, "bf");
+	TestTrue("Asks", Shows(B, "Find messages on"));
+	Type(B, "w\n");
+	TestTrue("One letter isn't enough", Shows(B, "two letters"));
+	Type(B, "ater\n");
+	TestTrue("On all boards, in subject and text", Shows(B, "3 with: water") && Shows(B, "Water filters") && Shows(B, "Trade") && Shows(B, "Rules") && Shows(B, "News") && !Shows(B, "Other"));
+	TestTrue("Not mail, nor what they can't read", !Shows(B, "Secret") && !Shows(B, "Wolf"));
+	Type(B, "\n");
+	TestTrue("Opens it", Shows(B, "Keep the water clean"));
+	Type(B, "q");
+	TestTrue("Back to what was found", Shows(B, "3 with: water"));
+	Type(B, "f100%\n");
+	TestTrue("Any characters", Shows(B, "1 with: 100%"));
+	Type(B, "fzebra\n");
+	TestTrue("Nothing", Shows(B, "Nothing was found"));
+	Type(B, "falex\n");
+	TestTrue("By name", Shows(B, "4 with: alex"));
+	Type(B, "qqmfpoison\n");
+	TestTrue("Mail", Shows(B, "1 with: poison") && Shows(B, "Secret"));
+	Type(B, "\n");
+	TestTrue("Opens the mail", Shows(B, "The water is poisoned"));
+	TestTrue("Only their own", T.Store.Search(Alex.Id, {}, "poison").empty());
+	T.Store.SetBlocked(Blake.Id, Alex.Id, true);
+	TestTrue("Not from who they block", T.Store.Search(Blake.Id, {General, News}, "water").empty());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsKeepTest, "HeyoteBBS.Keep", Flags)
 bool FBbsKeepTest::RunTest(const FString&)
 {
@@ -1218,7 +1348,7 @@ bool FBbsRightsTest::RunTest(const FString&)
 	Type(*Public, "ba");
 	TestTrue("Not to the server's own", Shows(*Public, "server's owner") && !Shows(*Public, "A:Add"));
 	Type(*Public, "\n");
-	TestTrue("How to start", Shows(*Public, "Press P to start") && Shows(*Public, "P:Post a new message"));
+	TestTrue("How to start", Shows(*Public, "Press P to start") && Shows(*Public, "P:Post a message"));
 
 	// Another tribe's leader, and their members, have no say, even on a board that both carry.
 	T.Store.UpdateSystem(Wolves, "Wolves", bbs::Visitors::Post);

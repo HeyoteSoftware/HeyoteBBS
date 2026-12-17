@@ -206,6 +206,13 @@ try {
     Wait-Player $guest 'guest'
     $server.Kill(); $server.WaitForExit()
 
+    # Ned answers Alex's old question, and finds it again by searching. The answer is under the question.
+    $server = Start-Server 'server18'
+    $ned = Start-Player 'ned' 'Ned' 'ned' ("wait 1;walk Dock terminal;wait 1;use;expect Station Net;type b;type fwho has water filters;key 1;expect with: who has;key 1;expect Who has water filters;type r;type In the cave.;key 13;expect Posted;expect (+;screen;$(Shot 'threads')" +
+        "type qfthe cave;key 1;expect 1 with: the cave;screen;$(Shot 'search')key 1;expect In the cave.;type qqqq;closed;quit")
+    Wait-Player $ned 'ned'
+    $server.Kill(); $server.WaitForExit()
+
     # The server goes back to the first backup, from before that and without Alex's long post.
     $backup = (Get-ChildItem "$out\Backups\board-*-daily.sqlite" | Sort-Object Name | Select-Object -First 1).Name
     $server = Start-Server 'server10' "`"-ExecCmds=Bbs.Restore $backup`""

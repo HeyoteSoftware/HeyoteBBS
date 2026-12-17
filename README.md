@@ -96,6 +96,12 @@ They read boards and mail as before, and can vote, say they are coming to an eve
 
 In the sample, add `?Guest=1` to the address to join as such a player.
 
+## Conversations and search
+
+Answers stand under the message they answer, and a conversation moves to the top of the list when somebody answers in it. `(+3)` is how many answers it has. **N** and **P** while reading go through one conversation and then the next.
+
+**F** in the list of boards, in a board or in private mail finds messages with a word or part of one in the subject, the text or the author's name. On boards it searches all that the player can read there.
+
 ## Polls
 
 Press **V** in a board's list of messages to start one: type the question, then two to eight choices, then Enter on an empty line. It stands on the board like any other message, so it can be pinned, answered, reported and deleted.
