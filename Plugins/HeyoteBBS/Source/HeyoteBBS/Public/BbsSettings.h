@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "Sound/SoundBase.h"
 #include "BbsSettings.generated.h"
 
 /** What a player's account, and so their private mail, belongs to. */
@@ -112,6 +113,17 @@ public:
 	 */
 	UPROPERTY(config, EditAnywhere, Category = "Display", meta = (ClampMin = 0, ClampMax = 115200))
 	int32 BaudRate = 1200;
+
+	/**
+	 * The sound of new messages, which only the player they are for hears: from the tablet they carry, or else the nearest
+	 * terminal. Empty is the plugin's own. Players can turn it and the light off with silent mode, on the main menu.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Display")
+	TSoftObjectPtr<USoundBase> NewMessageSound;
+
+	/** How loud that is. 0 is no sound. */
+	UPROPERTY(config, EditAnywhere, Category = "Display", meta = (ClampMin = 0, ClampMax = 4))
+	float NewMessageVolume = 0.5f;
 
 	/** What a player's account belongs to. Changing this later makes every player a new one to the board. */
 	UPROPERTY(config, EditAnywhere, Category = "Players")

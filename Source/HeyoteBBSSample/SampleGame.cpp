@@ -164,6 +164,7 @@ void ASamplePlayerController::BeginPlay()
 		return;
 	}
 	Bbs->OnNotice.AddDynamic(this, &ASamplePlayerController::ShowNotice);
+	Bbs->OnNewMessages.AddDynamic(this, &ASamplePlayerController::CountNew);
 	SetInputMode(FInputModeGameOnly());
 	FString Text;
 	if (FParse::Value(FCommandLine::Get(), TEXT("BbsScript="), Text, false))
@@ -209,6 +210,12 @@ void ASamplePlayerController::ShowNotice(const FString& Text)
 	UE_LOG(LogBbsSample, Display, TEXT("NOTICE %s"), *Text);
 	Notice = Text;
 	NoticeUntil = FPlatformTime::Seconds() + 5.0;
+}
+
+void ASamplePlayerController::CountNew(ABbsDevice* Device)
+{
+	Chimes += Device != nullptr;
+	UE_LOG(LogBbsSample, Display, TEXT("NEW MESSAGES, heard from %s"), Device ? *Device->DeviceName : TEXT("nowhere"));
 }
 
 void ASamplePlayerController::RunScript(float DeltaTime)
@@ -296,6 +303,22 @@ void ASamplePlayerController::RunScript(float DeltaTime)
 		{
 			UE_LOG(LogBbsSample, Display, TEXT("SCRIPT saw: %s"), *Argument);
 		}
+	}
+	else if (Step == TEXT("light"))
+	{
+		// What a device's light says, such as "Dock terminal=NEW MAIL". Nothing after the = is off.
+		FString Name;
+		FString Says;
+		Argument.Split(TEXT("="), &Name, &Says);
+		bDone = false;
+		for (TActorIterator<ABbsDevice> It(GetWorld()); It; ++It)
+		{
+			bDone |= It->DeviceName == Name && It->GetSignal() == Says;
+		}
+	}
+	else if (Step == TEXT("chimes"))
+	{
+		bDone = Chimes == FCString::Atoi(*Argument);
 	}
 	else if (Step == TEXT("closed"))
 	{

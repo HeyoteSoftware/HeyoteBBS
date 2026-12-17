@@ -8,6 +8,7 @@
 
 class APawn;
 class APlayerController;
+class UPointLightComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
 class SWidget;
@@ -99,6 +100,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "HeyoteBBS")
 	bool GetTrimColor(FLinearColor& Color) const;
 
+	/** Whether its light can be for this player. A tablet only tells whoever carries it. */
+	virtual bool CanSignal(const APlayerController* Player) const { return Player != nullptr; }
+
+	/** What its light tells the player at this computer, such as NEW MAIL. Empty if it is off. Nobody else sees it. */
+	UFUNCTION(BlueprintCallable, Category = "HeyoteBBS")
+	FString GetSignal() const { return Signal; }
+
 	/** The middle of its screen. */
 	FVector GetScreenLocation() const;
 
@@ -140,6 +148,10 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "HeyoteBBS")
 	TObjectPtr<UWidgetComponent> Plate;
 
+	/** Blinks for new messages. */
+	UPROPERTY(VisibleAnywhere, Category = "HeyoteBBS")
+	TObjectPtr<UPointLightComponent> Lamp;
+
 	/** How much room the sign has, in cm. 0 is no sign. */
 	UPROPERTY(EditAnywhere, Category = "HeyoteBBS")
 	FVector2D PlateSize = FVector2D(0.f, 0.f);
@@ -156,6 +168,10 @@ private:
 	void DrawIdle();
 	void FitIdle();
 	void UpdateSign();
+	void UpdateSignal();
+	FString Signal;
+	bool bLit = false;
+	FTimerHandle SignalTimer;
 	TSharedPtr<FBbsScreenModel> Idle;
 	TSharedPtr<FBbsScreenModel> PlateText;
 	FTimerHandle SignTimer;
@@ -228,6 +244,7 @@ public:
 
 	virtual bool CanUse(const APlayerController* Player) const override;
 	virtual FString GetPrompt(const APlayerController* Player) const override;
+	virtual bool CanSignal(const APlayerController* Player) const override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 

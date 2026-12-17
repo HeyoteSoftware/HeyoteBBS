@@ -9,6 +9,7 @@
 #include "GameFramework/PlayerController.h"
 #include "SampleGame.generated.h"
 
+class ABbsDevice;
 class UBbsPlayerComponent;
 class UCameraComponent;
 class UStaticMeshComponent;
@@ -76,6 +77,8 @@ public:
 private:
 	UFUNCTION()
 	void ShowNotice(const FString& Text);
+	UFUNCTION()
+	void CountNew(ABbsDevice* Device);
 
 	/** Plays a script from the command line, for testing: -BbsScript="walk Dock;use;type b;quit" */
 	void RunScript(float DeltaTime);
@@ -83,6 +86,8 @@ private:
 	float StepTime = 0.f;
 	float DetourUntil = 0.f;
 	int32 Detours = 0;
+	/** How many times a device made a sound for new messages. */
+	int32 Chimes = 0;
 };
 
 UCLASS()

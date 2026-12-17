@@ -311,6 +311,10 @@ public:
 	virtual void SetRights(int64_t SystemId, int64_t UserId, int Rights) = 0;
 	virtual void SetCarried(int64_t SystemId, int64_t BoardId, bool Carried) = 0;
 
+	// No light and no sound for new messages.
+	virtual bool IsSilent(int64_t UserId) = 0;
+	virtual void SetSilent(int64_t UserId, bool Silent) = 0;
+
 	virtual int UnreadMail(int64_t UserId) = 0;
 	virtual std::vector<Message> Mail(int64_t UserId) = 0;
 	virtual std::optional<Message> ReadMail(int64_t UserId, int64_t MailId) = 0;
@@ -425,6 +429,8 @@ public:
 
 	const Screen& GetScreen() const { return Screen_; }
 	bool Closed() const { return Closed_; }
+	// Whether the player was connected to their own group's system, and so saw what is new there.
+	bool SawOwnSystem() const { return SawOwn_; }
 
 private:
 	enum class View { Main, Boards, Messages, Read, Mailbox, ReadMail, Online, To, Subject, Body, Network, Manage, Carry, SystemName, BoardName, Members, MemberRights, Look,
@@ -594,6 +600,7 @@ private:
 
 	View View_ = View::Main;
 	bool Closed_ = false;
+	bool SawOwn_ = false;
 	int Selected_ = 0;
 	// The key of the highlighted line of the main menu.
 	char32_t MenuKey_ = 0;

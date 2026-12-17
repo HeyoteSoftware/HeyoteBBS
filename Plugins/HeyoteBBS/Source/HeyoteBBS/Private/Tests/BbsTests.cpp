@@ -16,6 +16,8 @@
 #include "Misc/ScopeExit.h"
 #include "SBbsScreen.h"
 
+#include <algorithm>
+
 static constexpr EAutomationTestFlags Flags = EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter;
 
 namespace
@@ -253,6 +255,79 @@ bool FBbsSessionTest::RunTest(const FString&)
 			D.emplace(T.Store, MakeLeader(), Alex, bbs::Device{"Tiny", Random.RandRange(1, 140), Random.RandRange(1, 70)});
 		}
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsNewsTest, "HeyoteBBS.News", Flags)
+bool FBbsNewsTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const bbs::User Alex{T.Store.Login(TEXT("a"), TEXT("Alex")), "Alex"};
+	const int64 Blake = T.Store.Login(TEXT("b"), TEXT("Blake"));
+	TestEqual("Finds who was here before", T.Store.FindPlayer(TEXT("b")), Blake);
+	TestEqual("And adds nobody", T.Store.FindPlayer(TEXT("c")), int64(0));
+	TestEqual("Nothing yet", T.Store.NewMail(Alex.Id), 0);
+
+	T.Store.SendMail(Blake, Alex.Id, "One", "x");
+	TestEqual("New mail", T.Store.NewMail(Alex.Id), 1);
+	TestEqual("Not for whoever sent it", T.Store.NewMail(Blake), 0);
+	T.Store.MarkSeen(Alex.Id, false, true);
+	TestEqual("A device without mail doesn't show it", T.Store.NewMail(Alex.Id), 1);
+	T.Store.MarkSeen(Alex.Id, true, false);
+	TestEqual("They know of it", T.Store.NewMail(Alex.Id), 0);
+	TestEqual("But haven't read it", T.Store.UnreadMail(Alex.Id), 1);
+	T.Store.SendMail(Blake, Alex.Id, "Two", "x");
+	TestEqual("Only the next", T.Store.NewMail(Alex.Id), 1);
+	T.Store.ReadMail(Alex.Id, T.Store.Mail(Alex.Id)[0].Id);
+	TestEqual("Read", T.Store.NewMail(Alex.Id), 0);
+
+	const int64 Wolves = T.Store.CreateSystem("w", "Wolves");
+	const int64 Den = T.Store.AddBoard(Wolves, "Den");
+	T.Store.Post(Blake, Den, "Hunt", "x", "w");
+	T.Store.Post(Blake, T.Store.Boards(Blake)[0].Id, "Elsewhere", "x", "w");
+	TestEqual("Posts of the group", T.Store.NewPosts(Alex.Id, Wolves), 1);
+	TestEqual("Not their own", T.Store.NewPosts(Blake, Wolves), 0);
+	TestEqual("Not from before they came", T.Store.NewPosts(T.Store.Login(TEXT("c"), TEXT("Casey")), Wolves), 0);
+	T.Store.SetBlocked(Alex.Id, Blake, true);
+	TestEqual("Not from who they block", T.Store.NewPosts(Alex.Id, Wolves), 0);
+	T.Store.SetBlocked(Alex.Id, Blake, false);
+
+	bbs::Host Host = MakeHost();
+	Host.GroupSystems = true;
+	Host.UserGroup = bbs::Group{"w", "Wolves", false};
+	Host.Notice = "TEST MODE: mail is NOT private. Anyone can log on with your name.";
+	bbs::Device Tablet{"Tablet", 44, 20};
+	T.Store.SetLevel(Alex.Id, bbs::level::Sysop);
+	T.Store.SetGroup(Alex.Id, Host.UserGroup);
+	T.Store.SetRights(Wolves, Alex.Id, bbs::right::All);
+	bbs::Session A(T.Store, Host, Alex, Tablet);
+	TestFalse("Not on their group's board", A.SawOwnSystem());
+	TestTrue("Not silent at first", Shows(A, "Silent mode: off") && !T.Store.IsSilent(Alex.Id));
+	A.Key('i');
+	TestTrue("Silent", Shows(A, "Silent mode: on") && Shows(A, "No light or sound") && T.Store.IsSilent(Alex.Id));
+	TestFalse("Only for them", T.Store.IsSilent(Blake));
+	Tablet.HomeGroup = "w";
+	bbs::Session B(T.Store, Host, Alex, Tablet);
+	TestTrue("On their group's board", B.SawOwnSystem());
+	TestTrue("Kept", Shows(B, "Silent mode: on"));
+	T.Store.SetGroup(Alex.Id, bbs::Group{});
+	// The longest menu there is, on the smallest screen.
+	T.Store.SetGroup(Alex.Id, Host.UserGroup);
+	A.Key('n');
+	A.Key(bbs::key::Down);
+	A.Key(bbs::key::Enter);
+	TestTrue("All of the warning fits", Shows(A, "NOT private") && Shows(A, "with your name.") && Shows(A, "Log off"));
+
+	const bbs::Screen Idle = bbs::DrawIdle("Hi", "Gate", false, "NEW MAIL");
+	TestTrue("On the screen", Idle.Text().find("NEW MAIL") != std::string::npos && Idle.Text().find("READY") == std::string::npos);
+	TestTrue("In use comes first", bbs::DrawIdle("Hi", "Gate", true, "NEW MAIL").Text().find("IN USE") != std::string::npos);
+	const std::vector<int16_t> Chime = bbs::MakeChime();
+	TestTrue("A short sound", Chime.size() > 4000 && Chime.size() < 22050 && Chime.front() == 0 && Chime.back() == 0);
+	TestTrue("That can be heard", *std::max_element(Chime.begin(), Chime.end()) > 8000);
 	return true;
 }
 

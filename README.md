@@ -159,6 +159,16 @@ Terminals only work from the front, so nobody can use one through the window it 
 
 **Baud Rate** in the settings is how fast text appears: 300 is 30 characters a second, 1200 (the default) is 120, and 0 is at once. Each device can have its own. Players can type and choose without waiting for the screen to finish.
 
+### New messages
+
+When a player has new mail, or someone posts on their own group's board, a light blinks on the tablet they carry and on every terminal that could show it. Its screen says `NEW MAIL` or `NEW POSTS`, and the tablet, or else the nearest terminal within 15 m, plays two notes. Only that player sees and hears this. Mail that came while they were away lights up when they join.
+
+The light goes out once they have logged on and off again: for mail on any device that has it, and for posts after connecting to their group's board. Reading everything isn't needed.
+
+**Silent mode** turns off both the light and the sound. Each player chooses it with **I** on the main menu, and it stays that way on every device. The line of text that says there is new mail still comes.
+
+`NewMessageSound` in the settings is for a sound of your own, and `NewMessageVolume` is how loud it is, with 0 for none. For an icon or anything else in your game, use **On New Messages** and **Get News** of the player component. Your own mesh blinks if its `Glow` material has a `Glow` parameter.
+
 The models are original. `Art/make_frames.py` makes them with Blender, and `Scripts/import_frames.py` brings them into the plugin.
 
 ## Boards run by groups

@@ -86,7 +86,26 @@ static std::u32string FixDos(const std::u32string& Text)
 	return Out;
 }
 
-Screen DrawIdle(const std::string& Text, const std::string& Name, bool InUse)
+std::vector<int16_t> MakeChime()
+{
+	static constexpr double Notes[] = {880.0, 1318.5};
+	constexpr int Length = kChimeRate * 16 / 100;
+	std::vector<int16_t> Out;
+	for (const double Note : Notes)
+	{
+		for (int i = 0; i < Length; ++i)
+		{
+			const double At = static_cast<double>(i) / kChimeRate;
+			// It starts and ends at nothing, or it would click.
+			const double Loud = std::min(1.0, i / 100.0) * std::exp(-At * 18.0) * std::min(1.0, (Length - 1 - i) / 200.0);
+			const double Angle = 6.283185307179586 * Note * At;
+			Out.push_back(static_cast<int16_t>(20000.0 * Loud * (std::sin(Angle) + 0.25 * std::sin(Angle * 3.0))));
+		}
+	}
+	return Out;
+}
+
+Screen DrawIdle(const std::string& Text, const std::string& Name, bool InUse, const std::string& News)
 {
 	const Styled All = ReadCodes(Decode(Text), false);
 	// Where each line starts and ends.
@@ -115,10 +134,10 @@ Screen DrawIdle(const std::string& Text, const std::string& Name, bool InUse)
 			X = Out.Put(X, Y, All.Text.substr(c, 1), All.Attrs[c]);
 		}
 	}
-	const std::string State = InUse ? "IN USE" : "READY";
+	const std::string State = InUse ? "IN USE" : News.empty() ? "READY" : News;
 	const int StateX = Out.Columns() - 1 - static_cast<int>(State.size());
 	Out.Put(1, Out.Rows() - 1, Name, Attr(color::DarkGray), StateX - 2);
-	Out.Put(StateX, Out.Rows() - 1, State, Attr(InUse ? color::Yellow : color::LightGreen));
+	Out.Put(StateX, Out.Rows() - 1, State, Attr(InUse ? color::Yellow : News.empty() ? color::LightGreen : color::White));
 	return Out;
 }
 

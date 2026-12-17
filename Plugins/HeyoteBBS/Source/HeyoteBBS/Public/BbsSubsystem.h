@@ -111,6 +111,9 @@ public:
 	/** Works out who a player is. On failure, OutError is what to tell them. */
 	bool Login(const APlayerController* Player, const FString& Proof, FLogin& Out, FString& OutError);
 
+	/** The number of a player who has logged in before, or 0. Changes nothing, and is safe to ask often. */
+	int64 FindPlayer(const APlayerController* Player, const FString& Proof);
+
 	/** Empty if this player may write now, or why not. */
 	FString GetWriteRefusal(int64 PlayerNumber) const;
 	void OnWritten(int64 FromNumber);
@@ -119,6 +122,8 @@ public:
 	TArray<TWeakObjectPtr<UBbsPlayerComponent>> Players;
 
 private:
+	/** The player's account and name. Empty if they can't have one, and OutError is what to tell them. */
+	FString GetIdentity(const APlayerController* Player, const FString& Proof, FString& OutName, FString& OutError) const;
 	FString GetDatabasePath() const;
 	/** Daily backups, and deleting what was closed long ago. */
 	void DoDailyWork();

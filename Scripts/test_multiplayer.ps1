@@ -140,6 +140,22 @@ try {
         'key 5;key 1;key 1;expect open again;expect General (;expect Raids;type q;quit') -Tribe 'Foxes') 'taker'
     $server.Kill(); $server.WaitForExit()
 
+    # Hana carries a tablet. Her light and sound tell of mail and the Wolves' posts. Then she turns on silent mode.
+    $server = Start-Server 'server11'
+    $hana = Start-Player 'hana' 'Hana' 'hana' ("wait 1;walk Tablet B;wait 1;use;expect picked up;turn 90;wait 1;light Tablet B=;tablet;expect Station Net;type q;closed;chimes 0;" +
+        "light Tablet B=NEW MAIL;light Dock terminal=NEW MAIL;light Public kiosk=;light Tablet A=;chimes 1;$(Shot 'light_tablet')tablet;expect 1 new;type m;key 1;expect Psst;type qqq;closed;light Tablet B=;light Dock terminal=;" +
+        "light Tablet B=NEW POSTS;chimes 2;tablet;expect Station Net;type i;expect No light or sound;screen;type q;closed;wait 35;expect new mail;light Tablet B=;light Dock terminal=;chimes 2;quit") -Tribe 'Foxes'
+    for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\hana.log") -and (Select-String -Path "$out\hana.log" -Pattern 'SCRIPT saw: Station' -Quiet)); $i++) { Start-Sleep 1 }
+    $ivo = Start-Player 'ivo' 'Ivo' 'ivo' ('wait 1;walk Foxes terminal;wait 1;use;expect Foxes @;type mwhana;key 1;type Psst;key 1;type Here.;key 13;expect Sent to Hana;type q;' +
+        'wait 25;type b;key 1;type pDig;key 1;type Now.;key 13;expect Posted;type qqq;closed;wait 25;use;expect Foxes @;type mwhana;key 1;type Quiet;key 1;type Shh.;key 13;expect Sent to Hana;type qq;closed;quit') -Tribe 'Foxes'
+    Wait-Player $hana 'hana'
+    Wait-Player $ivo 'ivo'
+    # Ivo sends nothing more, and Hana comes back in another game: the light is for mail from while she was away.
+    Wait-Player (Start-Player 'hana2' 'Hana' 'hana' 'wait 8;light Dock terminal=;walk Dock terminal;use;expect Station Net;type i;expect A light and a sound;type q;closed;quit' -Tribe 'Foxes') 'hana2'
+    Wait-Player (Start-Player 'ivo2' 'Ivo' 'ivo' 'wait 1;walk Lounge terminal;use;expect Station Net;type mwhana;key 1;type Back?;key 1;type Hello.;key 13;expect Sent to Hana;type qq;closed;quit' -Tribe 'Foxes') 'ivo2'
+    Wait-Player (Start-Player 'hana3' 'Hana' 'hana' "wait 1;light Dock terminal=NEW MAIL;walk Dock terminal;wait 1;$(Shot 'light_terminal')quit" -Tribe 'Foxes') 'hana3'
+    $server.Kill(); $server.WaitForExit()
+
     # The server goes back to the first backup, from before that and without Alex's long post.
     $backup = (Get-ChildItem "$out\Backups\board-*-daily.sqlite" | Sort-Object Name | Select-Object -First 1).Name
     $server = Start-Server 'server10' "`"-ExecCmds=Bbs.Restore $backup`""

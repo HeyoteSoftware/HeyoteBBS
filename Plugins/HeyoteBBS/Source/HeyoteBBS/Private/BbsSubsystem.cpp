@@ -241,14 +241,13 @@ FBbsStore* UBbsSubsystem::GetStore()
 	return Store.Get();
 }
 
-bool UBbsSubsystem::Login(const APlayerController* Player, const FString& Proof, FLogin& Out, FString& OutError)
+FString UBbsSubsystem::GetIdentity(const APlayerController* Player, const FString& Proof, FString& OutName, FString& OutError) const
 {
-	FBbsStore* Db = GetStore();
 	const APlayerState* State = Player ? Player->PlayerState : nullptr;
-	if (!Db || !State)
+	if (!State)
 	{
 		OutError = TEXT("Out of order.");
-		return false;
+		return FString();
 	}
 	BbsIdentity::FClaims Claims;
 	Claims.CharacterName = BbsIdentity::CleanName(GetCharacterName.IsBound() ? GetCharacterName.Execute(Player) : State->GetPlayerName());
@@ -258,13 +257,33 @@ bool UBbsSubsystem::Login(const APlayerController* Player, const FString& Proof,
 		Claims.OnlineIdType = Id.GetType();
 		Claims.OnlineId = Id.ToString();
 	}
+	OutName = Claims.CharacterName.IsEmpty() ? FString(TEXT("Player")) : Claims.CharacterName;
+	return BbsIdentity::Resolve(*GetDefault<UBbsSettings>(), Claims, OutError);
+}
+
+int64 UBbsSubsystem::FindPlayer(const APlayerController* Player, const FString& Proof)
+{
+	FBbsStore* Db = GetStore();
+	FString Name;
+	FString Error;
+	const FString Identity = Db ? GetIdentity(Player, Proof, Name, Error) : FString();
+	return Identity.IsEmpty() ? 0 : Db->FindPlayer(Identity);
+}
+
+bool UBbsSubsystem::Login(const APlayerController* Player, const FString& Proof, FLogin& Out, FString& OutError)
+{
+	FBbsStore* Db = GetStore();
+	if (!Db)
+	{
+		OutError = TEXT("Out of order.");
+		return false;
+	}
 	const UBbsSettings& Settings = *GetDefault<UBbsSettings>();
-	const FString Identity = BbsIdentity::Resolve(Settings, Claims, OutError);
+	const FString Identity = GetIdentity(Player, Proof, Out.Name, OutError);
 	if (Identity.IsEmpty())
 	{
 		return false;
 	}
-	Out.Name = Claims.CharacterName.IsEmpty() ? FString(TEXT("Player")) : Claims.CharacterName;
 	// Whoever hosts the game on their own computer runs the board too. Only they are local to the server.
 	const bool bSysop = Player->IsLocalController() || Settings.Sysops.Contains(Identity);
 	Out.PlayerNumber = Db->Login(Identity, Out.Name, bSysop ? bbs::level::Sysop : Settings.Moderators.Contains(Identity) ? bbs::level::Moderator : bbs::level::Player);

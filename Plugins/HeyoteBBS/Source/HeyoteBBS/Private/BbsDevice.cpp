@@ -2,9 +2,11 @@
 
 #include "BbsDevice.h"
 
+#include "BbsPlayerComponent.h"
 #include "BbsSettings.h"
 #include "BbsStore.h"
 #include "BbsSubsystem.h"
+#include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/WidgetComponent.h"
 #include "Core/BbsCore.h"
@@ -37,6 +39,14 @@ ABbsDevice::ABbsDevice()
 	Plate->SetUsingAbsoluteScale(true);
 	Plate->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Plate->SetTwoSided(false);
+	Lamp = CreateDefaultSubobject<UPointLightComponent>(TEXT("Lamp"));
+	Lamp->SetupAttachment(Body);
+	Lamp->SetMobility(EComponentMobility::Movable);
+	Lamp->SetCastShadows(false);
+	Lamp->SetIntensityUnits(ELightUnits::Candelas);
+	Lamp->SetIntensity(4.f);
+	Lamp->SetAttenuationRadius(250.f);
+	Lamp->SetVisibility(false);
 }
 
 void ABbsDevice::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -62,6 +72,7 @@ void ABbsDevice::BeginPlay()
 		Screen->SetSlateWidget(IdleWidget);
 		PlateText = MakeShared<FBbsScreenModel>();
 		OnRep_Sign();
+		GetWorldTimerManager().SetTimer(SignalTimer, this, &ABbsDevice::UpdateSignal, 0.5f, true);
 	}
 }
 
@@ -141,6 +152,41 @@ void ABbsDevice::PaintBody()
 	}
 }
 
+void ABbsDevice::UpdateSignal()
+{
+	FString New;
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It && New.IsEmpty(); ++It)
+	{
+		const APlayerController* Player = It->Get();
+		const UBbsPlayerComponent* Component = Player && Player->IsLocalController() ? Player->FindComponentByClass<UBbsPlayerComponent>() : nullptr;
+		New = Component ? Component->GetNewsFor(this) : FString();
+	}
+	const bool bChanged = New != Signal;
+	Signal = New;
+	if (bChanged)
+	{
+		DrawIdle();
+	}
+	if (Signal.IsEmpty() && !bChanged)
+	{
+		return;
+	}
+	bLit = !Signal.IsEmpty() && !bLit;
+	if (Signal.IsEmpty())
+	{
+		// As bright as it was.
+		PaintBody();
+	}
+	else if (UMaterialInstanceDynamic* Glow = Cast<UMaterialInstanceDynamic>(Body->GetMaterial(Body->GetMaterialIndex(TEXT("Glow")))))
+	{
+		Glow->SetScalarParameterValue(TEXT("Glow"), bLit ? 8.f : 0.2f);
+	}
+	const USceneComponent* By = Plate->IsVisible() ? Plate.Get() : Screen.Get();
+	Lamp->SetWorldLocation(By->GetComponentLocation() + By->GetForwardVector() * 12.f);
+	Lamp->SetLightColor(GetGlowColor());
+	Lamp->SetVisibility(bLit);
+}
+
 void ABbsDevice::OnRep_Sign()
 {
 	DrawIdle();
@@ -188,7 +234,7 @@ void ABbsDevice::DrawIdle()
 	}
 	if (!Sign.Idle.IsEmpty())
 	{
-		const bbs::Screen Own = bbs::DrawIdle(TCHAR_TO_UTF8(*Sign.Idle), TCHAR_TO_UTF8(*DeviceName), bInUse);
+		const bbs::Screen Own = bbs::DrawIdle(TCHAR_TO_UTF8(*Sign.Idle), TCHAR_TO_UTF8(*DeviceName), bInUse, TCHAR_TO_UTF8(*Signal));
 		Idle->Reset(Own.Columns(), Own.Rows());
 		for (int32 i = 0; i < Idle->Chars.Num(); ++i)
 		{
@@ -203,7 +249,7 @@ void ABbsDevice::DrawIdle()
 	const auto Center = [this](int32 Y, const FString& Text, uint8 Attr) { Idle->Put(FMath::Max(0, (IdleColumns - Text.Len()) / 2), Y, Text.Left(IdleColumns), Attr); };
 	Center(IdleRows / 2 - 2, Sign.Name, Sign.Color == 0 ? 15 : bbs::GetGlow(Sign.Color).Text);
 	Center(IdleRows / 2 - 1, DeviceName, Sign.Color2 < bbs::kGlowCount ? bbs::GetGlow(Sign.Color2).Text : 8);
-	Center(IdleRows / 2 + 1, bInUse ? TEXT("IN USE") : TEXT("READY"), bInUse ? 14 : 10);
+	Center(IdleRows / 2 + 1, bInUse ? FString(TEXT("IN USE")) : Signal.IsEmpty() ? FString(TEXT("READY")) : Signal, bInUse ? 14 : Signal.IsEmpty() ? 10 : 15);
 	FitIdle();
 }
 
@@ -357,6 +403,11 @@ bool ABbsTablet::CanUse(const APlayerController* Player) const
 FString ABbsTablet::GetPrompt(const APlayerController* Player) const
 {
 	return !Holder && IsInReach(Player) && !FindHeldBy(Player->GetPawn()) ? TEXT("Pick up tablet") : FString();
+}
+
+bool ABbsTablet::CanSignal(const APlayerController* Player) const
+{
+	return CanUse(Player);
 }
 
 bool ABbsTablet::PickUp(APlayerController* Player)

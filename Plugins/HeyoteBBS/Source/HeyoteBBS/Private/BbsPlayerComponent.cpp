@@ -8,6 +8,7 @@
 #include "BbsStore.h"
 #include "BbsSubsystem.h"
 #include "Core/BbsCore.h"
+#include "Core/BbsText.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
@@ -15,8 +16,11 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "HeyoteBBSLog.h"
+#include "Kismet/GameplayStatics.h"
 #include "Net/UnrealNetwork.h"
 #include "SBbsScreen.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundWaveProcedural.h"
 #include "Styling/CoreStyle.h"
 #include "UObject/Package.h"
 #include "Widgets/Images/SImage.h"
@@ -29,6 +33,10 @@ static constexpr float MaxKeyAllowance = 400.f;
 /** More than the longest message, with room for the escape sequences of a picture. */
 static constexpr int32 MaxPaste = 24000;
 static constexpr double SecondsBetweenPastes = 0.5;
+static constexpr double SecondsBetweenNews = 5.0;
+static constexpr double SecondsBetweenChimes = 3.0;
+/** How far a terminal's sound carries, in cm. */
+static constexpr float ChimeReach = 1500.f;
 
 /** A bbs::Session, and what was last sent of its screen. */
 class FBbsSession
@@ -77,6 +85,7 @@ void UBbsPlayerComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& 
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME_CONDITION(UBbsPlayerComponent, KeyBoardId, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(UBbsPlayerComponent, News, COND_OwnerOnly);
 }
 
 void UBbsPlayerComponent::BeginPlay()
@@ -158,12 +167,90 @@ void UBbsPlayerComponent::Request(ABbsDevice* Device)
 	{
 		return;
 	}
-	FString Proof;
-	if (!KeyBoardId.IsEmpty())
+	ServerUse(Device, MakeProof(KeyBoardId));
+}
+
+FString UBbsPlayerComponent::MakeProof(const FString& BoardId) const
+{
+	return BoardId.IsEmpty() ? FString() : BbsIdentity::MakeProof(BoardId, FMath::Max(0, GetWorld()->GetOutermost()->GetPIEInstanceID()));
+}
+
+void UBbsPlayerComponent::ClientAskWho_Implementation(const FString& BoardId)
+{
+	ServerWho(MakeProof(BoardId));
+}
+
+FString UBbsPlayerComponent::GetNewsFor(const ABbsDevice* Device) const
+{
+	if (!Device || News.bSilent || IsDeviceOpen() || !Device->CanSignal(GetPlayer()))
 	{
-		Proof = BbsIdentity::MakeProof(KeyBoardId, FMath::Max(0, GetWorld()->GetOutermost()->GetPIEInstanceID()));
+		return FString();
 	}
-	ServerUse(Device, Proof);
+	if (News.Mail > 0 && Device->bHasMail)
+	{
+		return TEXT("NEW MAIL");
+	}
+	return News.Posts > 0 && (Device->bHasNetwork || Device->GetSign().Name == News.Board) ? TEXT("NEW POSTS") : FString();
+}
+
+void UBbsPlayerComponent::OnRep_News(const FBbsNews& Old)
+{
+	const APlayerController* Player = GetPlayer();
+	const double Now = FPlatformTime::Seconds();
+	if (News.bSilent || (News.Mail <= Old.Mail && News.Posts <= Old.Posts) || !Player || !Player->IsLocalController() || Now - LastChimeAt < SecondsBetweenChimes)
+	{
+		return;
+	}
+	LastChimeAt = Now;
+	// The tablet they carry, or else the nearest device that would show it.
+	ABbsDevice* From = ABbsTablet::FindHeldBy(Player->GetPawn());
+	if (GetNewsFor(From).IsEmpty())
+	{
+		From = nullptr;
+		double Nearest = FMath::Square(double(ChimeReach));
+		for (TActorIterator<ABbsDevice> It(GetWorld()); It && Player->GetPawn(); ++It)
+		{
+			const double Distance = FVector::DistSquared(It->GetScreenLocation(), Player->GetPawn()->GetActorLocation());
+			if (Distance < Nearest && !GetNewsFor(*It).IsEmpty())
+			{
+				From = *It;
+				Nearest = Distance;
+			}
+		}
+	}
+	if (From)
+	{
+		PlayChime(From);
+	}
+	OnNewMessages.Broadcast(From);
+}
+
+void UBbsPlayerComponent::PlayChime(const ABbsDevice* Device)
+{
+	const UBbsSettings& Settings = *GetDefault<UBbsSettings>();
+	if (Settings.NewMessageVolume <= 0.f)
+	{
+		return;
+	}
+	Chime = Settings.NewMessageSound.LoadSynchronous();
+	if (!Chime)
+	{
+		const std::vector<int16_t> Samples = bbs::MakeChime();
+		USoundWaveProcedural* Wave = NewObject<USoundWaveProcedural>(this);
+		Wave->SetSampleRate(bbs::kChimeRate);
+		Wave->NumChannels = 1;
+		Wave->Duration = static_cast<float>(Samples.size()) / bbs::kChimeRate;
+		Wave->bLooping = false;
+		Wave->QueueAudio(reinterpret_cast<const uint8*>(Samples.data()), static_cast<int32>(Samples.size() * sizeof(int16_t)));
+		Chime = Wave;
+	}
+	if (!ChimeAttenuation)
+	{
+		ChimeAttenuation = NewObject<USoundAttenuation>(this);
+		ChimeAttenuation->Attenuation.AttenuationShapeExtents = FVector(200.f);
+		ChimeAttenuation->Attenuation.FalloffDistance = ChimeReach;
+	}
+	UGameplayStatics::PlaySoundAtLocation(this, Chime, Device->GetScreenLocation(), FRotator::ZeroRotator, Settings.NewMessageVolume, 1.f, 0.f, ChimeAttenuation);
 }
 
 void UBbsPlayerComponent::CloseDevice()
@@ -311,6 +398,54 @@ void UBbsPlayerComponent::HideScreen()
 
 // --------------------------------------------------------------------------------------- The server
 
+void UBbsPlayerComponent::ServerWho_Implementation(const FString& Proof)
+{
+	if (Proof.Len() <= 200)
+	{
+		KnownProof = Proof;
+		NextNewsAt = 0.0;
+	}
+}
+
+void UBbsPlayerComponent::UpdateNews()
+{
+	UBbsSubsystem* Bbs = GetBbs(*this);
+	FBbsStore* Store = Bbs ? Bbs->GetStore() : nullptr;
+	if (!Store || !GetPlayer()->PlayerState)
+	{
+		return;
+	}
+	if (!bAskedWho)
+	{
+		bAskedWho = true;
+		if (!KeyBoardId.IsEmpty())
+		{
+			ClientAskWho(KeyBoardId);
+		}
+	}
+	// Every time, as they may play another character now.
+	PlayerNumber = Bbs->FindPlayer(GetPlayer(), KnownProof);
+	FBbsNews New;
+	if (PlayerNumber != 0 && Store->GetStanding(PlayerNumber).BannedUntil == 0)
+	{
+		New.bSilent = Store->IsSilent(PlayerNumber);
+		New.Mail = Store->NewMail(PlayerNumber);
+		const FBbsGroup Group = Bbs->FindGroup(GetPlayer());
+		if (const auto System = Group.Id.IsEmpty() ? std::nullopt : Store->SystemOfGroup(ToUtf8(Group.Id)))
+		{
+			New.Board = ToFString(System->Name);
+			New.Posts = Store->NewPosts(PlayerNumber, System->Id);
+		}
+	}
+	if (!(New == News))
+	{
+		const FBbsNews Old = News;
+		News = New;
+		// Whoever hosts the game is told here, and others by Unreal.
+		OnRep_News(Old);
+	}
+}
+
 void UBbsPlayerComponent::ServerUse_Implementation(ABbsDevice* Device, const FString& Proof)
 {
 	APlayerController* Player = GetPlayer();
@@ -351,6 +486,7 @@ void UBbsPlayerComponent::OpenSession(ABbsDevice* Device, const FString& Proof)
 		return;
 	}
 	PlayerNumber = Login.PlayerNumber;
+	KnownProof = Proof;
 	PlayerName = Login.Name;
 	PlayerGroup = Bbs->FindGroup(GetPlayer());
 
@@ -443,6 +579,12 @@ void UBbsPlayerComponent::CloseSession()
 	{
 		return;
 	}
+	if (UBbsSubsystem* Bbs = GetBbs(*this); Bbs && Bbs->GetStore())
+	{
+		// Whatever is new there, they have seen that it is.
+		Bbs->GetStore()->MarkSeen(PlayerNumber, UsedDevice.IsValid() && UsedDevice->bHasMail, Session->Session.SawOwnSystem());
+	}
+	NextNewsAt = 0.0;
 	Session.Reset();
 	if (UsedDevice.IsValid())
 	{
@@ -536,6 +678,7 @@ void UBbsPlayerComponent::TellOthers(int64 ToNumber) const
 			else if (!Other->Session)
 			{
 				Other->ClientNotice(TEXT("You have new mail."));
+				Other->NextNewsAt = 0.0;
 			}
 		}
 	}
@@ -622,5 +765,10 @@ void UBbsPlayerComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 			// At most once a frame, however many keys there were.
 			SendScreen();
 		}
+	}
+	else if (const double Now = FPlatformTime::Seconds(); Now >= NextNewsAt && GetOwner()->HasAuthority() && GetPlayer())
+	{
+		NextNewsAt = Now + SecondsBetweenNews;
+		UpdateNews();
 	}
 }

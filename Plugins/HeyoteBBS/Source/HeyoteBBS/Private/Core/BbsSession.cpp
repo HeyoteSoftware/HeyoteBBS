@@ -324,6 +324,7 @@ std::optional<System> Session::OwnSystem()
 void Session::Connect(const System& S)
 {
 	System_ = S;
+	SawOwn_ = SawOwn_ || IsMember(S);
 	Banner_ = "CONNECT " + (Device_.Baud > 0 ? std::to_string(Device_.Baud) + " " : std::string()) + "- " +
 			  (S.Id == kMainSystem ? Host_.SystemName : S.Name + " @" + std::to_string(S.Id));
 	BoardIndex_ = 0;
@@ -613,6 +614,7 @@ std::vector<Session::MenuItem> Session::Menu()
 		Items.push_back({U's', Mine >= level::Sysop ? "Sysop menu" : "Moderate", Store_.ReportCount()});
 		Items.push_back({U'e', "Look of the terminals", 0});
 	}
+	Items.push_back({U'i', Store_.IsSilent(User_.Id) ? "Silent mode: on" : "Silent mode: off", 0});
 	Items.push_back({U'o', "Who is online", 0});
 	if (System_.Id != Home_.Id)
 	{
@@ -655,6 +657,13 @@ void Session::KeyMain(char32_t K)
 		Selected_ = 0;
 		Open(View::Manage);
 		break;
+	case U'i':
+	{
+		const bool bSilent = !Store_.IsSilent(User_.Id);
+		Store_.SetSilent(User_.Id, bSilent);
+		Say(bSilent ? "No light or sound for new messages." : "A light and a sound for new messages.");
+		break;
+	}
 	case U'o': Open(View::Online); break;
 	case U's':
 		Selected_ = 0;
@@ -2121,9 +2130,13 @@ void Session::DrawMain()
 	const int Left = std::max(2, Screen_.Columns() / 2 - 16);
 	int Y = FirstRow();
 	Screen_.Put(1, 1, Banner_, Attr(color::LightGreen));
-	if (Screen_.Rows() >= 18)
+	const std::u32string Notice = Decode(Host_.Notice);
+	const std::vector<Line> NoticeLines = Notice.empty() ? std::vector<Line>() : Wrap(Notice, Screen_.Columns() - 4);
+	// The notice can be a warning, so the names make room for it.
+	const int Spare = Screen_.Rows() - 2 - FirstRow() - static_cast<int>(Items.size()) - (Notice.empty() ? 0 : 1 + static_cast<int>(NoticeLines.size()));
+	if (Screen_.Rows() >= 18 && Spare >= 4)
 	{
-		Y = std::max(FirstRow(), Screen_.Rows() / 2 - 7);
+		Y = FirstRow() + std::clamp(Screen_.Rows() / 2 - 7 - FirstRow(), 0, Spare - 4);
 		Screen_.Put(Left, Y, System_.Name, System_.Id == kMainSystem ? kBright : Attr(GetGlow(System_.Color).Text));
 		Screen_.Put(Left, Y + 1, Device_.Name, kDim);
 		Screen_.Put(Left, Y + 2, std::string(32, '-'), kDim, Screen_.Columns() - Left * 2);
@@ -2141,11 +2154,10 @@ void Session::DrawMain()
 		}
 		++Y;
 	}
-	if (!Host_.Notice.empty())
+	if (!Notice.empty())
 	{
-		const std::u32string Notice = Decode(Host_.Notice);
 		++Y;
-		for (const Line& L : Wrap(Notice, Screen_.Columns() - 4))
+		for (const Line& L : NoticeLines)
 		{
 			if (Y < Screen_.Rows() - 2)
 			{

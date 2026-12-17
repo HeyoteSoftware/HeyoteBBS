@@ -40,8 +40,12 @@ bool IsAnsi(const std::u32string& Text);
 std::u32string ImportText(const std::u32string& Text);
 
 // The screen of a terminal that nobody uses, with Text in the middle and Name and State at the bottom. It is 40
-// columns by 14 rows, or 80 by 25 if the text needs that.
-Screen DrawIdle(const std::string& Text, const std::string& Name, bool InUse);
+// columns by 14 rows, or 80 by 25 if the text needs that. News is shown in place of READY, such as NEW MAIL.
+Screen DrawIdle(const std::string& Text, const std::string& Name, bool InUse, const std::string& News = {});
+
+// The sound of new messages: two notes, one channel, 16 bits.
+constexpr int kChimeRate = 22050;
+std::vector<int16_t> MakeChime();
 
 // A character of a picture, in the box and block part of Unicode.
 bool IsArt(char32_t C);

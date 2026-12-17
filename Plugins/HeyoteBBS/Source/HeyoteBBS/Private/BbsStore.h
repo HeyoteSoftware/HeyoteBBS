@@ -40,6 +40,15 @@ public:
 	 */
 	int64 Login(const FString& Identity, const FString& Name, int32 FixedLevel = 0);
 
+	/** The player with this account, or 0. Unlike Login, it changes nothing. */
+	int64 FindPlayer(const FString& Identity);
+
+	/** What came since the player last logged off, and they haven't read: mail, and posts by others on one system. */
+	int32 NewMail(int64 PlayerId);
+	int32 NewPosts(int64 PlayerId, int64 SystemId);
+	/** They know of everything that is there now. */
+	void MarkSeen(int64 PlayerId, bool bMail, bool bPosts);
+
 	/** Deletes a player and everything they wrote or were sent. */
 	bool ForgetPlayer(int64 PlayerId);
 
@@ -71,6 +80,8 @@ public:
 	virtual int RecentPosts(int64_t UserId, const std::string& GroupKey) override;
 	virtual bool DeleteMessage(int64_t MessageId) override;
 	virtual bool SetPinned(int64_t MessageId, bool bPinned) override;
+	virtual bool IsSilent(int64_t UserId) override;
+	virtual void SetSilent(int64_t UserId, bool bSilent) override;
 	virtual int UnreadMail(int64_t UserId) override;
 	virtual std::vector<bbs::Message> Mail(int64_t UserId) override;
 	virtual std::optional<bbs::Message> ReadMail(int64_t UserId, int64_t MailId) override;

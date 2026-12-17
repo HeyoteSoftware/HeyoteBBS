@@ -9,7 +9,7 @@
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 
-static constexpr int32 SchemaVersion = 8;
+static constexpr int32 SchemaVersion = 9;
 
 static FString ToFString(const std::string& S)
 {
@@ -217,6 +217,20 @@ bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArra
 		{
 			bOk = bOk && Db.Execute(Sql);
 		}
+	}
+	if (Version < 9)
+	{
+		static const TCHAR* Changes[] = {
+			TEXT("ALTER TABLE players ADD COLUMN silent INTEGER NOT NULL DEFAULT 0"),
+			// The last mail and post there was when they logged off.
+			TEXT("ALTER TABLE players ADD COLUMN seen_mail INTEGER NOT NULL DEFAULT 0"),
+			TEXT("ALTER TABLE players ADD COLUMN seen_post INTEGER NOT NULL DEFAULT 0"),
+			TEXT("UPDATE players SET seen_post = (SELECT IFNULL(MAX(id), 0) FROM messages)"),
+		};
+		for (const TCHAR* Sql : Changes)
+		{
+			bOk = bOk && Db.Execute(Sql);
+		}
 		bOk = bOk && Db.SetUserVersion(SchemaVersion);
 	}
 	// What is kept about players isn't kept for longer than it is needed.
@@ -257,10 +271,54 @@ int64 FBbsStore::Login(const FString& Identity, const FString& Name, int32 Fixed
 	// Not INSERT ... ON CONFLICT, which uses up a player number every time.
 	if (Query(TEXT("UPDATE players SET name = ?, last_seen = ? WHERE identity = ? RETURNING id"), GetId, Name, Now(), Identity) && Id == 0)
 	{
-		Query(TEXT("INSERT INTO players(identity, name, last_seen) VALUES(?, ?, ?) RETURNING id"), GetId, Identity, Name, Now());
+		Query(TEXT("INSERT INTO players(identity, name, last_seen, seen_post) SELECT ?, ?, ?, IFNULL(MAX(id), 0) FROM messages RETURNING id"), GetId, Identity, Name, Now());
 	}
 	Run(*FString::Printf(TEXT("UPDATE players SET fixed_level = ?, account = %s WHERE id = ?"), AccountSql), FixedLevel, Id);
 	return Id;
+}
+
+int64 FBbsStore::FindPlayer(const FString& Identity)
+{
+	int64 Id = 0;
+	Query(TEXT("SELECT id FROM players WHERE identity = ?"), [&Id](const FSQLitePreparedStatement& Row) { Id = GetInt(Row, 0); }, Identity);
+	return Id;
+}
+
+int32 FBbsStore::NewMail(int64 PlayerId)
+{
+	return static_cast<int32>(Count(TEXT("SELECT COUNT(*) FROM players p JOIN mail m ON m.to_id = p.id AND m.id > p.seen_mail AND m.is_read = 0 WHERE p.id = ?"), PlayerId));
+}
+
+int32 FBbsStore::NewPosts(int64 PlayerId, int64 SystemId)
+{
+	int64 Found = 0;
+	Query(TEXT("SELECT COUNT(*) FROM players p JOIN boards b ON b.system_id = ? AND b.position >= 0 JOIN messages m ON m.board_id = b.id AND m.id > p.seen_post "
+			   "WHERE p.id = ? AND m.author_id NOT IN (SELECT other_id FROM blocks WHERE player_id = p.id) "
+			   "AND NOT EXISTS (SELECT 1 FROM message_reads r WHERE r.player_id = p.id AND r.message_id = m.id)"),
+		  [&Found](const FSQLitePreparedStatement& Row) { Found = GetInt(Row, 0); }, SystemId, PlayerId);
+	return static_cast<int32>(Found);
+}
+
+void FBbsStore::MarkSeen(int64 PlayerId, bool bMail, bool bPosts)
+{
+	if (bMail)
+	{
+		Run(TEXT("UPDATE players SET seen_mail = (SELECT IFNULL(MAX(id), 0) FROM mail) WHERE id = ?"), PlayerId);
+	}
+	if (bPosts)
+	{
+		Run(TEXT("UPDATE players SET seen_post = (SELECT IFNULL(MAX(id), 0) FROM messages) WHERE id = ?"), PlayerId);
+	}
+}
+
+bool FBbsStore::IsSilent(int64_t UserId)
+{
+	return Count(TEXT("SELECT silent FROM players WHERE id = ?"), UserId) != 0;
+}
+
+void FBbsStore::SetSilent(int64_t UserId, bool bSilent)
+{
+	Run(TEXT("UPDATE players SET silent = ? WHERE id = ?"), int32(bSilent), int64(UserId));
 }
 
 bool FBbsStore::ForgetPlayer(int64 PlayerId)
