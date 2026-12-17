@@ -217,7 +217,7 @@ FBbsStore* UBbsSubsystem::GetStore()
 	const FString Path = GetDatabasePath();
 	TSharedPtr<FBbsStore> New = MakeShared<FBbsStore>();
 	FString Error;
-	const FBbsLimits Limits{Settings.MaxMessagesPerBoard, Settings.MaxMailPerPlayer, Settings.MaxMessagesPerGroup, Settings.MaxMessagesOnServer, Settings.MaxVisitorShare, Settings.MaxReportsPerHour, Settings.MaxOffersPerPlayer, Settings.OfferDays, Settings.PollDays};
+	const FBbsLimits Limits{Settings.MaxMessagesPerBoard, Settings.MaxMailPerPlayer, Settings.MaxMessagesPerGroup, Settings.MaxMessagesOnServer, Settings.MaxVisitorShare, Settings.MaxReportsPerHour, Settings.MaxOffersPerPlayer, Settings.OfferDays, Settings.PollDays, Settings.MaxEventsPerCalendar};
 	if (!New->Open(Path, Settings.SystemName, Settings.Boards, Limits, Error))
 	{
 		// Say so once, not every time a player tries.

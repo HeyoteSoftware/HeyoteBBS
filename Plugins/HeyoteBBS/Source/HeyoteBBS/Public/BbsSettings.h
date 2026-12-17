@@ -208,6 +208,10 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 1, ClampMax = 365, Units = "days"))
 	int32 PollDays = 7;
 
+	/** How many events the server's calendar can have, and each group's. 0 is no calendar. */
+	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 0, ClampMax = 200))
+	int32 MaxEventsPerCalendar = 20;
+
 	/** How long a player must wait between messages. */
 	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 0, Units = "s"))
 	float SecondsBetweenMessages = 10.f;

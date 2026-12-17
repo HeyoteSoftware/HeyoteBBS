@@ -50,6 +50,10 @@ struct FBbsNews
 	UPROPERTY(BlueprintReadOnly, Category = "HeyoteBBS")
 	FString Board;
 
+	/** An event they are coming to that starts within 15 minutes. */
+	UPROPERTY(BlueprintReadOnly, Category = "HeyoteBBS")
+	FString Event;
+
 	/** The player wants no light and no sound. */
 	UPROPERTY(BlueprintReadOnly, Category = "HeyoteBBS")
 	bool bSilent = false;

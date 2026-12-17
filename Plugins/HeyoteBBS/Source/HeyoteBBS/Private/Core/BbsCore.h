@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <ctime>
 #include <functional>
 #include <optional>
 #include <string>
@@ -119,7 +120,7 @@ struct PlayerInfo
 // Something a player reported, as it was then, so that deleting it doesn't hide it.
 struct Report
 {
-	enum class What { Post = 0, Mail = 1, Look = 2, Offer = 3 };
+	enum class What { Post = 0, Mail = 1, Look = 2, Offer = 3, Event = 4 };
 
 	int64_t Id = 0;
 	What Kind = What::Post;
@@ -311,6 +312,25 @@ struct Offer
 	int64_t EndsAt = 0;
 };
 
+// Something that happens at a time, on the calendar of the server or a group.
+struct Event
+{
+	int64_t Id = 0;
+	int64_t SystemId = kMainSystem;
+	std::string SystemName;
+	User By;
+	std::string Title;
+	// Where it is, and what to bring. May be empty.
+	std::string Place;
+	int64_t StartsAt = 0;
+	// How many have said that they are coming, and whether this player has.
+	int Coming = 0;
+	bool Mine = false;
+};
+// How long an event stays on the calendar once it has started, and how long before it players are reminded, in seconds.
+constexpr int64_t kEventShown = 3 * 3600;
+constexpr int64_t kEventSoon = 15 * 60;
+
 class Store
 {
 public:
@@ -361,6 +381,14 @@ public:
 	// False if the player's account has as many as it may.
 	virtual bool AddOffer(int64_t UserId, bool Wanted, const std::string& Item, const std::string& Price) = 0;
 	virtual bool DeleteOffer(int64_t OfferId) = 0;
+
+	// What is on the calendars of these systems, soonest first.
+	virtual std::vector<Event> Events(int64_t UserId, const std::vector<int64_t>& Systems) = 0;
+	// False if that calendar is full. The player who adds it is coming.
+	virtual bool AddEvent(int64_t UserId, int64_t SystemId, const std::string& Title, const std::string& Place, int64_t StartsAt) = 0;
+	virtual bool DeleteEvent(int64_t EventId) = 0;
+	virtual bool SetComing(int64_t UserId, int64_t EventId, bool Coming) = 0;
+	virtual std::vector<User> Coming(int64_t EventId) = 0;
 
 	// No light and no sound for new messages.
 	virtual bool IsSilent(int64_t UserId) = 0;
@@ -430,10 +458,14 @@ struct Host
 	int MaxIdle = 2000;
 	// For each player. 0 is no trade board.
 	int MaxOffers = 5;
+	// On each calendar. 0 is no calendar.
+	int MaxEvents = 20;
 	std::function<std::vector<User>()> Online;
 	// Cleans up text a player wrote, such as removing bad language.
 	std::function<std::string(const std::string&)> Filter;
 	std::function<std::string(int64_t)> FormatTime;
+	// In seconds since 1970. What FormatTime shows should be in UTC, as that is how players type it.
+	std::function<int64_t()> Now = [] { return static_cast<int64_t>(std::time(nullptr)); };
 	// Why the player may not send now, or empty if they may. They keep what they wrote, and can try again.
 	std::function<std::string()> WriteRefusal;
 	// Called after something was written. ToId is 0 for a post.
@@ -489,7 +521,7 @@ public:
 private:
 	enum class View { Main, Boards, Messages, Read, Mailbox, ReadMail, Online, To, Subject, Body, Network, Manage, Carry, SystemName, BoardName, Members, MemberRights, Look,
 		Staff, Reports, OneReport, Players, OnePlayer, FindPlayer, Log, ServerBoards, ServerBoard, Move, OfferTo, GroupBoards,
-		Trade, OneOffer, OfferItem, OfferPrice, FindOffer, PollQuestion, PollChoice };
+		Trade, OneOffer, OfferItem, OfferPrice, FindOffer, PollQuestion, PollChoice, Calendar, OneEvent, EventTitle, EventWhen, EventPlace };
 	static bool IsField(View V);
 	struct Line { size_t Start; size_t End; };
 	struct MenuItem { char32_t Key; std::string Text; int New; };
@@ -548,6 +580,15 @@ private:
 	void BackToReports();
 	std::vector<Action> Actions();
 	void OpenPlayer(int64_t Id, View Back);
+
+	void KeyCalendar(char32_t K);
+	void KeyOneEvent(char32_t K);
+	void EventEntered(const std::string& Text);
+	// The system whose calendar this player can add to from here. 0 if there is none.
+	int64_t CalendarToAdd();
+	bool CanRemove(const Event& E);
+	void DrawCalendar();
+	void DrawOneEvent();
 
 	void KeyTrade(char32_t K);
 	void KeyOneOffer(char32_t K);
@@ -715,6 +756,10 @@ private:
 	int64_t GiveId_ = 0;
 	// The server's board that is getting another name. 0 for a new one.
 	int64_t RenameId_ = 0;
+	std::vector<Event> Events_;
+	Event Event_;
+	int EventIndex_ = 0;
+	std::vector<User> Coming_;
 	std::vector<Offer> Offers_;
 	Offer Offer_;
 	int OfferIndex_ = 0;

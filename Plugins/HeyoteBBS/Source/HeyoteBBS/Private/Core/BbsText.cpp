@@ -3,6 +3,9 @@
 #include "BbsText.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
 
 #include "BbsCore.h"
 
@@ -84,6 +87,78 @@ static std::u32string FixDos(const std::u32string& Text)
 		C = kDos[Byte - 0x80];
 	}
 	return Out;
+}
+
+std::optional<int64_t> ReadTime(const std::string& Text, int64_t Now)
+{
+	using namespace std::chrono;
+	// The numbers, and what is between them.
+	std::vector<int64_t> Numbers;
+	std::string Shape;
+	for (size_t i = 0; i < Text.size();)
+	{
+		if (Text[i] >= '0' && Text[i] <= '9')
+		{
+			const size_t Start = i;
+			while (i < Text.size() && Text[i] >= '0' && Text[i] <= '9')
+			{
+				++i;
+			}
+			if (i - Start > 4)
+			{
+				return std::nullopt;
+			}
+			Numbers.push_back(std::atoi(Text.substr(Start, i - Start).c_str()));
+			Shape += '0';
+			continue;
+		}
+		const char C = Text[i++];
+		Shape += C >= 'A' && C <= 'Z' ? static_cast<char>(C + 32) : C;
+	}
+	if (Shape == "0m" || Shape == "0h" || Shape == "0d")
+	{
+		return Now + Numbers[0] * (Shape[1] == 'm' ? 60 : Shape[1] == 'h' ? 3600 : 86400);
+	}
+	const bool bYear = Shape == "0-0-0 0:0";
+	const bool bDate = bYear || Shape == "0-0 0:0";
+	if (!bDate && Shape != "0:0")
+	{
+		return std::nullopt;
+	}
+	const int64_t Minute = Numbers.back();
+	const int64_t Hour = Numbers[Numbers.size() - 2];
+	if (Minute > 59 || Hour > 23)
+	{
+		return std::nullopt;
+	}
+	const int64_t Time = Hour * 3600 + Minute * 60;
+	const sys_days Today = floor<days>(sys_seconds(seconds(Now)));
+	const auto At = [Time](sys_days Day) { return static_cast<int64_t>(duration_cast<seconds>(Day.time_since_epoch()).count()) + Time; };
+	if (!bDate)
+	{
+		return At(Today) > Now ? At(Today) : At(Today + days(1));
+	}
+	const size_t First = bYear ? 1 : 0;
+	int Year = bYear ? static_cast<int>(Numbers[0]) : static_cast<int>(year_month_day(Today).year());
+	// The next year too, for a day that has passed.
+	for (int Try = 0; Try < (bYear ? 1 : 2); ++Try, ++Year)
+	{
+		const year_month_day Day{year(Year), month(static_cast<unsigned>(Numbers[First])), day(static_cast<unsigned>(Numbers[First + 1]))};
+		if (Day.ok() && (bYear || At(sys_days(Day)) > Now))
+		{
+			return At(sys_days(Day));
+		}
+	}
+	return std::nullopt;
+}
+
+std::string HowLong(int64_t Seconds)
+{
+	const int64_t Minutes = std::max<int64_t>(0, Seconds) / 60;
+	const auto Two = [](int64_t Large, const char* LargeUnit, int64_t Small, const char* SmallUnit) {
+		return std::to_string(Large) + LargeUnit + (Small > 0 ? " " + std::to_string(Small) + SmallUnit : "");
+	};
+	return Minutes >= 1440 ? Two(Minutes / 1440, " d", Minutes % 1440 / 60, " h") : Minutes >= 60 ? Two(Minutes / 60, " h", Minutes % 60, " min") : std::to_string(Minutes) + " min";
 }
 
 std::vector<int16_t> MakeChime()

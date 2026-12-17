@@ -178,6 +178,17 @@ try {
     Wait-Player $vic 'vic'
     $server.Kill(); $server.WaitForExit()
 
+    # Eli, who leads the Foxes, plans a raid. Wes says they are coming, and is reminded by the light and the sound.
+    $server = Start-Server 'server14'
+    $eli3 = Start-Player 'eli3' 'Eli' 'eli' ("wait 1;walk Lounge terminal;wait 1;use;expect Station Net;type ca;expect Foxes;type Raid;key 1;type 16m;key 1;type Bring bows;key 1;expect It is on the calendar;screen;$(Shot 'calendar')" +
+        'key 1;wait 30;type q;key 1;expect Eli, Wes;screen;type qqq;closed;quit') -Tribe 'Foxes'
+    for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\eli3.log") -and (Select-String -Path "$out\eli3.log" -Pattern 'SCRIPT saw: It is on' -Quiet)); $i++) { Start-Sleep 1 }
+    $wes = Start-Player 'wes' 'Wes' 'wes' ("wait 1;walk Tablet B;wait 1;use;expect picked up;tablet;expect Station Net;type c;expect Raid;key 1;expect Bring bows;type c;expect You will be reminded;screen;type qqq;closed;" +
+        "wait 35;expect Starting soon: Raid;light Tablet B=EVENT SOON;light Public kiosk=EVENT SOON;chimes 1;$(Shot 'event_soon')quit") -Tribe 'Foxes'
+    Wait-Player $eli3 'eli3'
+    Wait-Player $wes 'wes'
+    $server.Kill(); $server.WaitForExit()
+
     # The server goes back to the first backup, from before that and without Alex's long post.
     $backup = (Get-ChildItem "$out\Backups\board-*-daily.sqlite" | Sort-Object Name | Select-Object -First 1).Name
     $server = Start-Server 'server10' "`"-ExecCmds=Bbs.Restore $backup`""

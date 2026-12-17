@@ -186,6 +186,10 @@ FString UBbsPlayerComponent::GetNewsFor(const ABbsDevice* Device) const
 	{
 		return FString();
 	}
+	if (!News.Event.IsEmpty())
+	{
+		return TEXT("EVENT SOON");
+	}
 	if (News.Mail > 0 && Device->bHasMail)
 	{
 		return TEXT("NEW MAIL");
@@ -197,7 +201,8 @@ void UBbsPlayerComponent::OnRep_News(const FBbsNews& Old)
 {
 	const APlayerController* Player = GetPlayer();
 	const double Now = FPlatformTime::Seconds();
-	if (News.bSilent || (News.Mail <= Old.Mail && News.Posts <= Old.Posts) || !Player || !Player->IsLocalController() || Now - LastChimeAt < SecondsBetweenChimes)
+	const bool bEvent = !News.Event.IsEmpty() && News.Event != Old.Event;
+	if (News.bSilent || (News.Mail <= Old.Mail && News.Posts <= Old.Posts && !bEvent) || !Player || !Player->IsLocalController() || Now - LastChimeAt < SecondsBetweenChimes)
 	{
 		return;
 	}
@@ -430,6 +435,7 @@ void UBbsPlayerComponent::UpdateNews()
 	{
 		New.bSilent = Store->IsSilent(PlayerNumber);
 		New.Mail = Store->NewMail(PlayerNumber);
+		New.Event = Store->SoonEvent(PlayerNumber);
 		const FBbsGroup Group = Bbs->FindGroup(GetPlayer());
 		if (const auto System = Group.Id.IsEmpty() ? std::nullopt : Store->SystemOfGroup(ToUtf8(Group.Id)))
 		{
@@ -439,6 +445,10 @@ void UBbsPlayerComponent::UpdateNews()
 	}
 	if (!(New == News))
 	{
+		if (!New.Event.IsEmpty() && New.Event != News.Event)
+		{
+			ClientNotice(TEXT("Starting soon: ") + New.Event);
+		}
 		const FBbsNews Old = News;
 		News = New;
 		// Whoever hosts the game is told here, and others by Unreal.
@@ -502,6 +512,7 @@ void UBbsPlayerComponent::OpenSession(ABbsDevice* Device, const FString& Proof)
 	Host.MaxBody = Settings.MaxMessageLength;
 	Host.MaxIdle = Settings.MaxIdleTextLength;
 	Host.MaxOffers = Settings.MaxOffersPerPlayer;
+	Host.MaxEvents = Settings.MaxEventsPerCalendar;
 	if (Settings.PlayerId == EBbsPlayerId::CharacterName)
 	{
 		Host.Notice = "TEST MODE: mail is NOT private. Anyone can log on with your name.";

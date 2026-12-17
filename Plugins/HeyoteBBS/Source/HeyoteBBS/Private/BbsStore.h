@@ -24,6 +24,8 @@ struct FBbsLimits
 	int32 OffersPerPlayer = 5;
 	int32 OfferDays = 7;
 	int32 PollDays = 7;
+	/** On each calendar. 0 is none at all. */
+	int32 EventsPerCalendar = 20;
 };
 
 /** The board's database. Only the server has one. */
@@ -86,6 +88,13 @@ public:
 	virtual int RecentPosts(int64_t UserId, const std::string& GroupKey) override;
 	virtual bool DeleteMessage(int64_t MessageId) override;
 	virtual bool SetPinned(int64_t MessageId, bool bPinned) override;
+	virtual std::vector<bbs::Event> Events(int64_t UserId, const std::vector<int64_t>& Systems) override;
+	virtual bool AddEvent(int64_t UserId, int64_t SystemId, const std::string& Title, const std::string& Place, int64_t StartsAt) override;
+	virtual bool DeleteEvent(int64_t EventId) override;
+	virtual bool SetComing(int64_t UserId, int64_t EventId, bool bComing) override;
+	virtual std::vector<bbs::User> Coming(int64_t EventId) override;
+	/** The next event that the player is coming to, if it is soon. Not of a group they can no longer see. */
+	FString SoonEvent(int64 PlayerId);
 	virtual std::vector<bbs::Offer> Offers(int64_t UserId) override;
 	virtual bool AddOffer(int64_t UserId, bool bWanted, const std::string& Item, const std::string& Price) override;
 	virtual bool DeleteOffer(int64_t OfferId) override;

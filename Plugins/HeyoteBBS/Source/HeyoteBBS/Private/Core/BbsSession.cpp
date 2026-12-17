@@ -388,7 +388,7 @@ void Session::Refresh()
 		}
 		Draw();
 	}
-	else if (View_ == View::Online)
+	else if (View_ == View::Online || View_ == View::Calendar || View_ == View::OneEvent)
 	{
 		Draw();
 	}
@@ -404,7 +404,8 @@ void Session::Refresh()
 bool Session::IsField(View V)
 {
 	return V == View::To || V == View::Subject || V == View::SystemName || V == View::BoardName || V == View::FindPlayer || V == View::OfferTo || V == View::ServerBoard ||
-		   V == View::OfferItem || V == View::OfferPrice || V == View::FindOffer || V == View::PollQuestion || V == View::PollChoice;
+		   V == View::OfferItem || V == View::OfferPrice || V == View::FindOffer || V == View::PollQuestion || V == View::PollChoice || V == View::EventTitle ||
+		   V == View::EventWhen || V == View::EventPlace;
 }
 
 void Session::Key(char32_t K)
@@ -460,6 +461,8 @@ void Session::Key(char32_t K)
 	case View::Read:
 	case View::ReadMail: KeyRead(K); break;
 	case View::Online: KeyOnline(K); break;
+	case View::Calendar: KeyCalendar(K); break;
+	case View::OneEvent: KeyOneEvent(K); break;
 	case View::Trade: KeyTrade(K); break;
 	case View::OneOffer: KeyOneOffer(K); break;
 	case View::Network: KeyNetwork(K); break;
@@ -509,6 +512,16 @@ void Session::Open(View V)
 	{
 		Items_ = V == View::Mailbox ? Store_.Mail(User_.Id) : Store_.Messages(User_.Id, Boards_[static_cast<size_t>(BoardIndex_)].Id);
 		Selected_ = std::clamp(ItemIndex_, 0, std::max(0, static_cast<int>(Items_.size()) - 1));
+	}
+	else if (V == View::Calendar)
+	{
+		std::vector<int64_t> Systems{kMainSystem, System_.Id};
+		if (const auto Own = Host_.GroupSystems && !Host_.UserGroup.Key.empty() ? Store_.SystemOfGroup(Host_.UserGroup.Key) : std::nullopt)
+		{
+			Systems.push_back(Own->Id);
+		}
+		Events_ = Store_.Events(User_.Id, Systems);
+		Selected_ = std::clamp(EventIndex_, 0, std::max(0, static_cast<int>(Events_.size()) - 1));
 	}
 	else if (V == View::Trade)
 	{
@@ -639,6 +652,10 @@ std::vector<Session::MenuItem> Session::Menu()
 		Items.push_back({U's', Mine >= level::Sysop ? "Sysop menu" : "Moderate", Store_.ReportCount()});
 		Items.push_back({U'e', "Look of the terminals", 0});
 	}
+	if (Host_.MaxEvents > 0)
+	{
+		Items.push_back({U'c', "Calendar", 0});
+	}
 	if (Device_.HasTrade && Host_.MaxOffers > 0)
 	{
 		Items.push_back({U't', "Trade board", 0});
@@ -685,6 +702,10 @@ void Session::KeyMain(char32_t K)
 	case U'r':
 		Selected_ = 0;
 		Open(View::Manage);
+		break;
+	case U'c':
+		EventIndex_ = 0;
+		Open(View::Calendar);
 		break;
 	case U't':
 		OfferIndex_ = 0;
@@ -1432,6 +1453,242 @@ void Session::KeyOnline(char32_t K)
 	}
 }
 
+int64_t Session::CalendarToAdd()
+{
+	if (System_.Id == kMainSystem && IsStaff())
+	{
+		return kMainSystem;
+	}
+	// Their own group's, also while they are on the server's. Not while they visit another's.
+	const auto Own = OwnSystem();
+	return Own && Has(Own->Id, right::Announce) && (System_.Id == kMainSystem || System_.Id == Own->Id) ? Own->Id : 0;
+}
+
+bool Session::CanRemove(const Event& E)
+{
+	return E.By.Id == User_.Id || Has(E.SystemId, right::Moderate) || (IsStaff() && StaffRefusal(E.By.Id).empty());
+}
+
+void Session::KeyCalendar(char32_t K)
+{
+	const bool bMoved = MoveSelection(K, static_cast<int>(Events_.size()));
+	EventIndex_ = Selected_;
+	if (bMoved)
+	{
+		return;
+	}
+	switch (Lower(K))
+	{
+	case key::Enter:
+		if (!Events_.empty())
+		{
+			Event_ = Events_[static_cast<size_t>(Selected_)];
+			Coming_ = Store_.Coming(Event_.Id);
+			View_ = View::OneEvent;
+		}
+		break;
+	case U'a':
+		if (const int64_t Id = CalendarToAdd(); Id == 0)
+		{
+			Say(System_.Id == kMainSystem ? "Only moderators can add events here." : "You don't have the right to add events here.", true);
+		}
+		else if (const std::string Refusal = MutedRefusal(); !Refusal.empty())
+		{
+			Say(Refusal, true);
+		}
+		else
+		{
+			Event_ = Event{};
+			Event_.SystemId = Id;
+			const auto S = Store_.GetSystem(Id);
+			Event_.SystemName = Id == kMainSystem || !S ? Host_.SystemName : S->Name;
+			NameText_.clear();
+			View_ = View::EventTitle;
+		}
+		break;
+	case key::Escape:
+	case U'q': Open(View::Main); break;
+	default: break;
+	}
+}
+
+void Session::EventEntered(const std::string& Text)
+{
+	const std::string Clean = Trim(Host_.Filter(Text));
+	if (View_ == View::EventTitle)
+	{
+		if (Clean.empty())
+		{
+			Say("Type what it is, such as Boss fight.", true);
+			return;
+		}
+		Event_.Title = Clean;
+		NameText_.clear();
+		View_ = View::EventWhen;
+		return;
+	}
+	const int64_t Now = Host_.Now();
+	if (View_ == View::EventWhen)
+	{
+		const auto When = ReadTime(Text, Now);
+		if (!When || *When <= Now || *When > Now + 366 * 86400)
+		{
+			Say(!When ? "That isn't a time. Type it like the ones below." : *When <= Now ? "That has passed already." : "That is more than a year away.", true);
+			return;
+		}
+		Event_.StartsAt = *When;
+		NameText_.clear();
+		View_ = View::EventPlace;
+		return;
+	}
+	// They can wait here, and press Enter again.
+	std::string Refusal = MutedRefusal();
+	Refusal = Refusal.empty() ? Host_.WriteRefusal() : Refusal;
+	Refusal = Refusal.empty() && CalendarToAdd() != Event_.SystemId ? "You can no longer add events there." : Refusal;
+	if (!Refusal.empty())
+	{
+		Say(Refusal, true);
+		return;
+	}
+	const bool bAdded = Store_.AddEvent(User_.Id, Event_.SystemId, Event_.Title, Clean, Event_.StartsAt);
+	EventIndex_ = 0;
+	Open(View::Calendar);
+	Say(bAdded ? "It is on the calendar." : "That calendar is full. Take an event off it first.", !bAdded);
+	if (bAdded)
+	{
+		Host_.Written(0, 0);
+	}
+}
+
+void Session::KeyOneEvent(char32_t K)
+{
+	switch (Lower(K))
+	{
+	case key::Escape:
+	case U'q': Open(View::Calendar); return;
+	case U'c':
+		if (!Store_.SetComing(User_.Id, Event_.Id, !Event_.Mine))
+		{
+			Say("That event is off the calendar.", true);
+			return;
+		}
+		Event_.Mine = !Event_.Mine;
+		Coming_ = Store_.Coming(Event_.Id);
+		Say(Event_.Mine ? "You are coming. You will be reminded." : "You are not coming.");
+		return;
+	case U'!':
+		if (Event_.By.Id == User_.Id)
+		{
+			Say("This is your own.", true);
+			return;
+		}
+		{
+			Report Item;
+			Item.Kind = Report::What::Event;
+			Item.TargetId = Event_.Id;
+			Item.AuthorId = Event_.By.Id;
+			Item.Author = Event_.By.Name;
+			Item.Place = "the calendar of " + Event_.SystemName;
+			Item.Subject = Event_.Title;
+			Item.Body = Event_.Place;
+			ReportItem(Item);
+		}
+		return;
+	case U'd':
+		if (!CanRemove(Event_))
+		{
+			Say("You can only take off your own.", true);
+		}
+		else if (!DeleteArmed_)
+		{
+			DeleteArmed_ = true;
+			Say("Press D again to take it off.");
+		}
+		else
+		{
+			const bool bDeleted = Store_.DeleteEvent(Event_.Id);
+			if (bDeleted && Event_.By.Id != User_.Id && !Has(Event_.SystemId, right::Moderate))
+			{
+				Log("deleted an event by " + NameOf(Event_.By.Id, Event_.By.Name) + ": " + Event_.Title);
+			}
+			Open(View::Calendar);
+			Say(bDeleted ? "Taken off the calendar." : "Unable to take it off.", !bDeleted);
+		}
+		return;
+	default: return;
+	}
+}
+
+void Session::DrawCalendar()
+{
+	const int W = Screen_.Columns();
+	const bool bWide = W >= 60;
+	const int Count = static_cast<int>(Events_.size());
+	const int64_t Now = Host_.Now();
+	Screen_.Put(1, 1, "Calendar", kLabel);
+	if (Count == 0)
+	{
+		Screen_.Put(2, FirstRow() + 1, "Nothing is planned.", kNormal);
+	}
+	const int Top = ListTop(Selected_, Count);
+	const int TitleX = bWide ? 33 : 14;
+	const int HostX = bWide ? W - 17 : W;
+	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
+	{
+		const Event& E = Events_[static_cast<size_t>(i)];
+		const int Y = FirstRow() + i - Top;
+		const bool bSelected = i == Selected_;
+		const auto Color = [bSelected](uint8_t InAttr) { return bSelected ? kSelected : InAttr; };
+		if (bSelected)
+		{
+			Screen_.Fill(Y, kSelected);
+		}
+		Screen_.Put(1, Y, E.Mine ? "*" : " ", Color(kNew));
+		const bool bOn = E.StartsAt <= Now;
+		Screen_.Put(2, Y, bOn ? "now" : "in " + HowLong(E.StartsAt - Now), Color(bOn || E.StartsAt - Now <= kEventSoon ? kNew : kLabel), 12);
+		if (bWide)
+		{
+			Screen_.Put(15, Y, Host_.FormatTime(E.StartsAt), Color(kDim), 17);
+			Screen_.Put(HostX, Y, E.SystemId == kMainSystem ? Host_.SystemName : E.SystemName, Color(kLabel), 16);
+		}
+		Screen_.Put(TitleX, Y, E.Title, Color(kBright), HostX - TitleX - 1);
+	}
+	Help_ = std::string(Count > 0 ? "Enter:Open  " : "") + (CalendarToAdd() != 0 ? "A:Add an event  " : "") + "Q:Back";
+}
+
+void Session::DrawOneEvent()
+{
+	const int W = Screen_.Columns();
+	const int64_t Left = Event_.StartsAt - Host_.Now();
+	Screen_.Put(1, 1, "Calendar of " + (Event_.SystemId == kMainSystem ? Host_.SystemName : Event_.SystemName), kLabel);
+	int Y = FirstRow() + 1;
+	const auto Write = [&](const std::string& Text, uint8_t InAttr) {
+		const std::u32string All = Decode(Text);
+		for (const Line& L : Wrap(All, W - 2))
+		{
+			if (Y < Screen_.Rows() - 2)
+			{
+				Screen_.Put(1, Y++, All.substr(L.Start, L.End - L.Start), InAttr);
+			}
+		}
+	};
+	Write(Event_.Title, kBright);
+	Write(Host_.FormatTime(Event_.StartsAt) + " UTC, " + (Left > 0 ? "in " + HowLong(Left) : "now"), kNew);
+	if (!Event_.Place.empty())
+	{
+		Write(Event_.Place, kNormal);
+	}
+	Write("Added by " + NameAndNumber(Event_.By.Name, Event_.By.Id), kDim);
+	++Y;
+	std::string Names;
+	for (const User& U : Coming_)
+	{
+		Names += (Names.empty() ? "" : ", ") + U.Name;
+	}
+	Write(Coming_.empty() ? std::string("Nobody has said they are coming.") : "Coming (" + std::to_string(Coming_.size()) + "): " + Names, kNormal);
+	Help_ = std::string(Event_.Mine ? (W >= 60 ? "C:I'm not coming  " : "C:Not coming ") : (W >= 60 ? "C:I'm coming  " : "C:Coming ")) + (CanRemove(Event_) ? "D:Delete  " : "") + "!:Report  Q:Back";
+}
+
 void Session::ListOffers()
 {
 	const std::string Find = Encode(Lowered(Decode(OfferFilter_)));
@@ -1709,11 +1966,12 @@ void Session::KeyField(char32_t K)
 	const bool bFind = View_ == View::FindPlayer || bOffer;
 	const bool bTrade = View_ == View::OfferItem || View_ == View::OfferPrice || View_ == View::FindOffer;
 	const bool bPoll = View_ == View::PollQuestion || View_ == View::PollChoice;
-	std::u32string& Field = bName || bFind || bTrade || bPoll ? NameText_ : bTo ? ToText_ : SubjectText_;
+	const bool bEvent = View_ == View::EventTitle || View_ == View::EventWhen || View_ == View::EventPlace;
+	std::u32string& Field = bName || bFind || bTrade || bPoll || bEvent ? NameText_ : bTo ? ToText_ : SubjectText_;
 	const int Max = bName ? 24 : bTo || bFind ? 40 : View_ == View::PollChoice ? kMaxChoice : View_ == View::PollQuestion ? Host_.MaxSubject - 6 : Host_.MaxSubject;
 	if (K == key::Escape)
 	{
-		Open(bPoll ? View::Messages : bTrade ? View::Trade : bOffer ? (GiveId_ != 0 ? View::GroupBoards : View::Move) : bFind ? View::Players : View_ == View::ServerBoard ? View::ServerBoards : bName ? View::Manage : WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
+		Open(bEvent ? View::Calendar : bPoll ? View::Messages : bTrade ? View::Trade : bOffer ? (GiveId_ != 0 ? View::GroupBoards : View::Move) : bFind ? View::Players : View_ == View::ServerBoard ? View::ServerBoards : bName ? View::Manage : WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
 		Say("Cancelled.");
 	}
 	else if (K == key::Back)
@@ -1726,9 +1984,9 @@ void Session::KeyField(char32_t K)
 	else if (K == key::Enter)
 	{
 		const std::string Text = Trim(Encode(Field));
-		if (bTrade || bPoll)
+		if (bTrade || bPoll || bEvent)
 		{
-			bPoll ? PollEntered(Text) : TradeEntered(Text);
+			bEvent ? EventEntered(Text) : bPoll ? PollEntered(Text) : TradeEntered(Text);
 			return;
 		}
 		if (bOffer)
@@ -2357,6 +2615,8 @@ void Session::Draw()
 	case View::Read:
 	case View::ReadMail: DrawRead(); break;
 	case View::Online: DrawOnline(); break;
+	case View::Calendar: DrawCalendar(); break;
+	case View::OneEvent: DrawOneEvent(); break;
 	case View::Trade: DrawTrade(); break;
 	case View::OneOffer: DrawOneOffer(); break;
 	case View::Network: DrawNetwork(); break;
@@ -2385,6 +2645,9 @@ void Session::Draw()
 	case View::FindOffer:
 	case View::PollQuestion:
 	case View::PollChoice:
+	case View::EventTitle:
+	case View::EventWhen:
+	case View::EventPlace:
 	case View::ServerBoard: DrawField(); break;
 	case View::Body: DrawBody(); break;
 	}
@@ -2719,7 +2982,23 @@ void Session::DrawField()
 	const bool bName = View_ == View::SystemName || View_ == View::BoardName || bServer || bFind;
 	const bool bTrade = View_ == View::OfferItem || View_ == View::OfferPrice || View_ == View::FindOffer;
 	const bool bPoll = View_ == View::PollQuestion || View_ == View::PollChoice;
-	if (bPoll)
+	const bool bEvent = View_ == View::EventTitle || View_ == View::EventWhen || View_ == View::EventPlace;
+	if (bEvent)
+	{
+		Screen_.Put(1, 1, View_ == View::EventTitle ? "Add to the calendar of " + Event_.SystemName : Event_.Title, kLabel);
+		Screen_.Put(1, 3, View_ == View::EventTitle ? "What is it?" : View_ == View::EventWhen ? "When, in UTC?" : "Where, and what to bring (or nothing):", kNormal);
+		if (View_ == View::EventWhen)
+		{
+			Screen_.Put(1, 6, "Such as 18:00, or 12-24 18:00.", kDim);
+			Screen_.Put(1, 7, "Or from now: 30m, 2h or 3d.", kDim);
+			Screen_.Put(1, 9, "It is now " + Host_.FormatTime(Host_.Now()) + ".", kDim);
+		}
+		else if (View_ == View::EventPlace)
+		{
+			Screen_.Put(1, 6, Host_.FormatTime(Event_.StartsAt) + " UTC, in " + HowLong(Event_.StartsAt - Host_.Now()), kDim);
+		}
+	}
+	else if (bPoll)
 	{
 		const bool bChoice = View_ == View::PollChoice;
 		Screen_.Put(1, 1, bChoice ? Encode(SubjectText_) : "Start a poll in " + Boards_[static_cast<size_t>(BoardIndex_)].Name, kLabel);
@@ -2739,7 +3018,7 @@ void Session::DrawField()
 		Screen_.Put(1, 1, bOffer ? (GiveId_ != 0 ? "Give it to a group" : "Offer your board") : bFind ? "Players" : bServer ? "The server's boards" : bName ? "Run the " + Host_.UserGroup.Name + " board" : WritingMail_ ? "Write private mail" : "Post to " + Boards_[static_cast<size_t>(BoardIndex_)].Name, kLabel);
 		Screen_.Put(1, 3, bOffer ? (GiveId_ != 0 ? "A player in that group:" : "Its leader (name, or number like #12):") : bFind ? "Part of a name, or a number like #12:" : bServer ? "Name of the board:" : View_ == View::SystemName ? "Name of your board on the network:" : bName ? "Name of the new board:" : bTo ? "To (name, or a number such as #12):" : "Subject:", kNormal);
 	}
-	const std::u32string& Field = bName || bTrade || bPoll ? NameText_ : bTo ? ToText_ : SubjectText_;
+	const std::u32string& Field = bName || bTrade || bPoll || bEvent ? NameText_ : bTo ? ToText_ : SubjectText_;
 	// Keep the end of the text in view.
 	const size_t Width = static_cast<size_t>(Screen_.Columns() - 3);
 	const size_t Start = Field.size() > Width ? Field.size() - Width : 0;
@@ -3108,13 +3387,13 @@ void Session::KeyOneReport(char32_t K)
 	{
 		Store_.SetIdle(Report_.TargetId, std::string(), 0);
 	}
-	else if (Report_.Kind == Report::What::Offer ? !Store_.DeleteOffer(Report_.TargetId) : !Store_.DeleteMessage(Report_.TargetId))
+	else if (Report_.Kind == Report::What::Event ? !Store_.DeleteEvent(Report_.TargetId) : Report_.Kind == Report::What::Offer ? !Store_.DeleteOffer(Report_.TargetId) : !Store_.DeleteMessage(Report_.TargetId))
 	{
 		Say("Unable to delete it.", true);
 		return;
 	}
 	Store_.CloseReport(Report_.Id);
-	Log(std::string(bLook ? "cleared the idle screen of " : Report_.Kind == Report::What::Offer ? "deleted an offer by " : "deleted a post by ") + About + ": " + Report_.Subject);
+	Log(std::string(bLook ? "cleared the idle screen of " : Report_.Kind == Report::What::Event ? "deleted an event by " : Report_.Kind == Report::What::Offer ? "deleted an offer by " : "deleted a post by ") + About + ": " + Report_.Subject);
 	BackToReports();
 	Say(bLook ? "Cleared." : "Deleted.");
 }
@@ -3173,7 +3452,7 @@ std::vector<Session::Action> Session::Actions()
 			Out.push_back({Kind, std::string(bBan ? "Ban " : "Mute ") + Time.Text, Time.Seconds});
 		}
 	}
-	Out.push_back({What::DeletePosts, "Delete all posts and offers", 0});
+	Out.push_back({What::DeletePosts, "Delete all they posted", 0});
 	if (Level() >= level::Sysop)
 	{
 		static constexpr const char* Names[] = {"Make an ordinary player", "Make a moderator", "Make a sysop"};
@@ -3355,7 +3634,7 @@ void Session::DrawStaff()
 
 void Session::DrawReports()
 {
-	static constexpr const char* Kinds[] = {"Post", "Mail", "Look", "Offer"};
+	static constexpr const char* Kinds[] = {"Post", "Mail", "Look", "Offer", "Event"};
 	Screen_.Put(1, 1, "Reports", kLabel);
 	const int Count = static_cast<int>(Reports_.size());
 	if (Count == 0)

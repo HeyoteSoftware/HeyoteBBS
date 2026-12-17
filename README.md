@@ -66,6 +66,16 @@ The bottom line of the screen always shows the keys. The main ones:
 - A picture that was opened in a Windows text editor has the wrong letters in it, and those are put right.
 - Pictures don't move. Each is shown as it looks at the end.
 
+## The calendar
+
+**C** on the main menu shows what is planned, soonest first: on the server, on the player's own group's board, and on the board they are connected to.
+
+- **Add an event** with **A**: what it is, when, and where. Moderators add them for the whole server. A group's leader, and members with the **Announce** right, add them for the group. Only those who can enter a group's board see its events.
+- **Times** are in UTC, such as `18:00` or `12-24 18:00`, or from now, such as `30m`, `2h` or `3d`. The calendar always says how long it is until then too, so nobody has to work out the difference.
+- **C** on an event says you are coming, and everyone who can see the event sees who is. Fifteen minutes before, those players get a line of text, and their light and sound, unless they are in silent mode.
+
+An event stays for three hours after it starts. `MaxEventsPerCalendar` is how many each calendar can have, and 0 is no calendar.
+
 ## Polls
 
 Press **V** in a board's list of messages to start one: type the question, then two to eight choices, then Enter on an empty line. It stands on the board like any other message, so it can be pinned, answered, reported and deleted.
@@ -117,6 +127,7 @@ So that one tribe can't drown out the others. All of these are in the settings. 
 | `MaxOffersPerPlayer` | 5 | What each account can have on the trade board at a time. 0 is no trade board. |
 | `OfferDays` | 7 | Days that an offer stays there, 1 to 365 |
 | `PollDays` | 7 | Days that players can vote in a poll, 1 to 365 |
+| `MaxEventsPerCalendar` | 20 | Events on the server's calendar, and on each group's. 0 is no calendar. |
 
 **They are all in the config file.** When the board opens, limits that the file doesn't have yet are added to it with their defaults, and what is there is never changed. In the editor that is the project's `DefaultGame.ini`. For a packaged server it is its own `Game.ini`, in `Saved/Config`, which counts over what the game came with. Changes there take effect when the server restarts. A value that can't work, such as a message length of -1, is raised or lowered to the nearest that does.
 

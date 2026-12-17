@@ -494,6 +494,113 @@ bool FBbsPollTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsCalendarTest, "HeyoteBBS.Calendar", Flags)
+bool FBbsCalendarTest::RunTest(const FString&)
+{
+	// Thursday 17 December 2026, 18:30 UTC.
+	const int64 Then = FDateTime(2026, 12, 17, 18, 30).ToUnixTimestamp();
+	const auto Reads = [Then](const char* Text, const FDateTime& As) { return bbs::ReadTime(Text, Then) == As.ToUnixTimestamp(); };
+	TestTrue("Full", Reads("2026-12-24 18:00", FDateTime(2026, 12, 24, 18, 0)));
+	TestTrue("Without the year", Reads("12-24 18:00", FDateTime(2026, 12, 24, 18, 0)));
+	TestTrue("Next year", Reads("1-2 8:05", FDateTime(2027, 1, 2, 8, 5)));
+	TestTrue("Later today", Reads("19:00", FDateTime(2026, 12, 17, 19, 0)));
+	TestTrue("Tomorrow", Reads("18:30", FDateTime(2026, 12, 18, 18, 30)));
+	TestTrue("From now", Reads("2H", FDateTime(2026, 12, 17, 20, 30)) && Reads("45m", FDateTime(2026, 12, 17, 19, 15)) && Reads("3d", FDateTime(2026, 12, 20, 18, 30)));
+	for (const char* Wrong : {"", "soon", "24:00", "12:60", "2-30 12:00", "2026-13-01 12:00", "12-24", "99999d", "-5m", "18.00"})
+	{
+		TestFalse(FString(TEXT("Not a time: ")) + Wrong, bbs::ReadTime(Wrong, Then).has_value());
+	}
+	TestTrue("How long", bbs::HowLong(59) == "0 min" && bbs::HowLong(3600) == "1 h" && bbs::HowLong(5 * 3600 + 120) == "5 h 2 min" && bbs::HowLong(86400 * 2 + 7300) == "2 d 2 h");
+
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const bbs::User Alex{T.Store.Login(TEXT("a"), TEXT("Alex")), "Alex"};
+	const bbs::User Blake{T.Store.Login(TEXT("b"), TEXT("Blake")), "Blake"};
+	const bbs::User Sam{T.Store.Login(TEXT("s"), TEXT("Sam"), bbs::level::Moderator), "Sam"};
+	bbs::Host Host = MakeHost();
+	Host.GroupSystems = true;
+	const int64 Wolves = T.Store.CreateSystem("w", "Wolves");
+	bbs::Host Leads = Host;
+	Leads.UserGroup = bbs::Group{"w", "Wolves", true};
+	bbs::Host Member = Host;
+	Member.UserGroup = bbs::Group{"w", "Wolves", false};
+
+	bbs::Session A(T.Store, Leads, Alex, bbs::Device{"Terminal"});
+	Type(A, "c");
+	TestTrue("Empty", Shows(A, "Nothing is planned") && Shows(A, "A:Add an event"));
+	Type(A, "aBoss fight\n");
+	TestTrue("Asks when", Shows(A, "When, in UTC?") && Shows(A, "It is now"));
+	Type(A, "whenever\n");
+	TestTrue("Not a time", Shows(A, "That isn't a time"));
+	for (int32 i = 0; i < 8; ++i)
+	{
+		A.Key(bbs::key::Back);
+	}
+	Type(A, "10m\n");
+	TestTrue("Asks where", Shows(A, "Where, and what to bring") && (Shows(A, "in 9 min") || Shows(A, "in 10 min")));
+	Type(A, "Red obelisk\n");
+	TestTrue("Added to their own tribe's", Shows(A, "It is on the calendar") && Shows(A, "*in") && Shows(A, "Boss fight") && Shows(A, "Wolves"));
+
+	bbs::Session Out(T.Store, Host, Blake, bbs::Device{"Terminal"});
+	Type(Out, "c");
+	TestTrue("Others don't see it", Shows(Out, "Nothing is planned") && !Shows(Out, "A:Add"));
+	Type(Out, "a");
+	TestTrue("Nor add to the server's", Shows(Out, "Only moderators"));
+
+	T.Store.SetGroup(Blake.Id, Member.UserGroup);
+	bbs::Session B(T.Store, Member, Blake, bbs::Device{"Tablet", 44, 20});
+	TestTrue("Not coming yet", T.Store.SoonEvent(Blake.Id).IsEmpty());
+	Type(B, "c\n");
+	TestTrue("Read", Shows(B, "Boss fight") && Shows(B, "Red obelisk") && Shows(B, "Coming (1): Alex"));
+	Type(B, "c");
+	TestTrue("Coming", Shows(B, "You will be reminded") && Shows(B, "Coming (2): Alex, Blake"));
+	TestEqual("Reminded", T.Store.SoonEvent(Blake.Id), FString(TEXT("Boss fight")));
+	Type(B, "dd");
+	TestTrue("Not theirs to delete", Shows(B, "only take off your own"));
+	Type(B, "!!qa");
+	TestTrue("No right to add", Shows(B, "Only moderators can add"));
+	T.Store.SetRights(Wolves, Blake.Id, bbs::right::Announce);
+	Type(B, "a");
+	TestTrue("With the right", Shows(B, "Add to the calendar of Wolves"));
+	B.Key(bbs::key::Escape);
+	T.Store.SetGroup(Blake.Id, bbs::Group{});
+	TestTrue("Left the tribe, so no reminder", T.Store.SoonEvent(Blake.Id).IsEmpty());
+
+	bbs::Session S(T.Store, Host, Sam, bbs::Device{"Terminal"});
+	Type(S, "caServer restart\n3d\n\n");
+	TestTrue("On the server's", Shows(S, "It is on the calendar") && Shows(S, "Server restart"));
+	Type(S, "qs\n\n");
+	TestTrue("The report", Shows(S, "the calendar of Wolves") && Shows(S, "Boss fight"));
+	Type(S, "dd");
+	TestTrue("Deleted", Shows(S, "Deleted."));
+	Type(Out, "qc");
+	TestTrue("Everyone sees the server's", Shows(Out, "Server restart") && !Shows(Out, "Boss fight"));
+
+	// A board that joins another brings its events.
+	const int64 Foxes = T.Store.CreateSystem("f", "Foxes");
+	const int64 Soon = FDateTime::UtcNow().ToUnixTimestamp() + 600;
+	T.Store.AddEvent(Alex.Id, Wolves, "Hunt", "", Soon);
+	T.Store.MoveSystem(Wolves, "f");
+	TestEqual("Moved", static_cast<int32>(T.Store.Events(Alex.Id, {Foxes}).size()), 1);
+	T.Store.SetBlocked(Blake.Id, Alex.Id, true);
+	TestEqual("Not from who they block", static_cast<int32>(T.Store.Events(Blake.Id, {Foxes}).size()), 0);
+	T.Store.DeleteSystem(Foxes);
+	TestTrue("Gone with the board", T.Store.Events(Alex.Id, {Foxes}).empty() && T.Store.SoonEvent(Alex.Id).IsEmpty());
+	T.Store.AddEvent(Alex.Id, 1, "Long over", "", Soon - 86400);
+	TestEqual("Not when it is over", static_cast<int32>(T.Store.Events(Alex.Id, {1}).size()), 1);
+	for (int32 i = 0; i < 18; ++i)
+	{
+		T.Store.AddEvent(Alex.Id, 1, "Filler", "", Soon);
+	}
+	TestFalse("Full", T.Store.AddEvent(Alex.Id, 1, "One more", "", Soon) && T.Store.AddEvent(Alex.Id, 1, "And more", "", Soon));
+	T.Store.ForgetPlayer(Alex.Id);
+	TestEqual("Forgotten", static_cast<int32>(T.Store.Events(Blake.Id, {1}).size()), 1);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsKeepTest, "HeyoteBBS.Keep", Flags)
 bool FBbsKeepTest::RunTest(const FString&)
 {
@@ -577,7 +684,7 @@ bool FBbsConfigTest::RunTest(const FString&)
 		FFileHelper::LoadFileToString(Text, *File);
 		return Text;
 	};
-	TestEqual("All are written to a new file", Settings->WriteMissingLimits(File), 15);
+	TestEqual("All are written to a new file", Settings->WriteMissingLimits(File), 16);
 	TestTrue("With what they are", Read().Contains(TEXT("[/Script/HeyoteBBS.BbsSettings]")) && Read().Contains(TEXT("MaxMailPerPlayer=77")) && Read().Contains(TEXT("MaxReportsPerHour=10")) && Read().Contains(FString(TEXT("SecondsBetweenMessages=10")) + LINE_TERMINATOR));
 	const FString Before = Read();
 	TestEqual("Not twice", Settings->WriteMissingLimits(File), 0);
@@ -585,7 +692,7 @@ bool FBbsConfigTest::RunTest(const FString&)
 
 	const FString Mine = TEXT("; Mine\n[/Script/HeyoteBBS.BbsSettings]\nSystemName=Caf\u00e9\nmaxmailperplayer = 5\n;MaxMessageLength=1\n\n[Other]\nMaxMessagesPerBoard=3\n");
 	FFileHelper::SaveStringToFile(Mine, *File, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-	TestEqual("Only what is missing", Settings->WriteMissingLimits(File), 14);
+	TestEqual("Only what is missing", Settings->WriteMissingLimits(File), 15);
 	const FString After = Read();
 	TestTrue("What was there stays", After.StartsWith(TEXT("; Mine\n[/Script/HeyoteBBS.BbsSettings]\nSystemName=Caf\u00e9\nmaxmailperplayer = 5\n;MaxMessageLength=1\n; ")) && After.EndsWith(TEXT("\n\n[Other]\nMaxMessagesPerBoard=3\n")));
 	// As Unreal reads it.

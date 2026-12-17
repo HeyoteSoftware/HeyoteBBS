@@ -9,7 +9,7 @@
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 
-static constexpr int32 SchemaVersion = 11;
+static constexpr int32 SchemaVersion = 12;
 
 static FString ToFString(const std::string& S)
 {
@@ -252,8 +252,24 @@ bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArra
 		{
 			bOk = bOk && Db.Execute(Sql);
 		}
+	}
+	if (Version < 12)
+	{
+		static const TCHAR* Changes[] = {
+			TEXT("CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, system_id INTEGER NOT NULL, player_id INTEGER NOT NULL, title TEXT NOT NULL, place TEXT NOT NULL, starts_at INTEGER NOT NULL)"),
+			TEXT("CREATE INDEX events_system ON events(system_id, starts_at)"),
+			TEXT("CREATE TABLE coming(event_id INTEGER NOT NULL, player_id INTEGER NOT NULL, PRIMARY KEY(event_id, player_id)) WITHOUT ROWID"),
+			TEXT("CREATE INDEX coming_player ON coming(player_id)"),
+			TEXT("CREATE TRIGGER event_gone AFTER DELETE ON events BEGIN DELETE FROM coming WHERE event_id = OLD.id; END"),
+			TEXT("CREATE TRIGGER system_gone AFTER DELETE ON systems BEGIN DELETE FROM events WHERE system_id = OLD.id; END"),
+		};
+		for (const TCHAR* Sql : Changes)
+		{
+			bOk = bOk && Db.Execute(Sql);
+		}
 		bOk = bOk && Db.SetUserVersion(SchemaVersion);
 	}
+	bOk = bOk && Run(TEXT("DELETE FROM events WHERE starts_at <= ?"), Now() - int64(bbs::kEventShown));
 	bOk = bOk && Run(TEXT("DELETE FROM offers WHERE ends_at <= ?"), Now());
 	// What is kept about players isn't kept for longer than it is needed.
 	bOk = bOk && Run(TEXT("DELETE FROM sanctions WHERE muted_until <= ? AND banned_until <= ?"), Now(), Now());
@@ -361,6 +377,79 @@ bool FBbsStore::Vote(int64_t UserId, int64_t MessageId, int Choice)
 	return bVoted;
 }
 
+std::vector<bbs::Event> FBbsStore::Events(int64_t UserId, const std::vector<int64_t>& Systems)
+{
+	// Only numbers, so it is safe in the SQL.
+	FString List;
+	for (const int64_t Id : Systems)
+	{
+		List += FString::Printf(TEXT("%s%lld"), List.IsEmpty() ? TEXT("") : TEXT(","), static_cast<long long>(Id));
+	}
+	std::vector<bbs::Event> Out;
+	Query(*FString::Printf(TEXT("SELECT e.id, e.system_id, s.name, p.id, p.name, e.title, e.place, e.starts_at, (SELECT COUNT(*) FROM coming c WHERE c.event_id = e.id), "
+								"EXISTS(SELECT 1 FROM coming c WHERE c.event_id = e.id AND c.player_id = ?) FROM events e JOIN systems s ON s.id = e.system_id AND s.closed_at = 0 "
+								"JOIN players p ON p.id = e.player_id WHERE e.system_id IN (%s) AND e.starts_at > ? AND p.id NOT IN (SELECT other_id FROM blocks WHERE player_id = ?) ORDER BY e.starts_at, e.id LIMIT 500"), *List),
+		  [&Out](const FSQLitePreparedStatement& Row) {
+			  bbs::Event E;
+			  E.Id = GetInt(Row, 0);
+			  E.SystemId = GetInt(Row, 1);
+			  E.SystemName = GetText(Row, 2);
+			  E.By = bbs::User{GetInt(Row, 3), GetText(Row, 4)};
+			  E.Title = GetText(Row, 5);
+			  E.Place = GetText(Row, 6);
+			  E.StartsAt = GetInt(Row, 7);
+			  E.Coming = static_cast<int>(GetInt(Row, 8));
+			  E.Mine = GetInt(Row, 9) != 0;
+			  Out.push_back(std::move(E));
+		  },
+		  int64(UserId), Now() - int64(bbs::kEventShown), int64(UserId));
+	return Out;
+}
+
+bool FBbsStore::AddEvent(int64_t UserId, int64_t SystemId, const std::string& Title, const std::string& Place, int64_t StartsAt)
+{
+	Run(TEXT("DELETE FROM events WHERE starts_at <= ?"), Now() - int64(bbs::kEventShown));
+	if (Title.empty() || Count(TEXT("SELECT COUNT(*) FROM events WHERE system_id = ?"), SystemId) >= Limits.EventsPerCalendar)
+	{
+		return false;
+	}
+	int64 Id = 0;
+	Query(TEXT("INSERT INTO events(system_id, player_id, title, place, starts_at) VALUES(?, ?, ?, IFNULL(?, ''), ?) RETURNING id"), [&Id](const FSQLitePreparedStatement& Row) { Id = GetInt(Row, 0); },
+		  int64(SystemId), int64(UserId), ToFString(Title), ToFString(Place), int64(StartsAt));
+	return Id != 0 && SetComing(UserId, Id, true);
+}
+
+bool FBbsStore::DeleteEvent(int64_t EventId)
+{
+	return Run(TEXT("DELETE FROM events WHERE id = ?"), int64(EventId));
+}
+
+bool FBbsStore::SetComing(int64_t UserId, int64_t EventId, bool bComing)
+{
+	if (Count(TEXT("SELECT COUNT(*) FROM events WHERE id = ?"), EventId) == 0)
+	{
+		return false;
+	}
+	return Run(bComing ? TEXT("INSERT OR IGNORE INTO coming(event_id, player_id) VALUES(?, ?)") : TEXT("DELETE FROM coming WHERE event_id = ? AND player_id = ?"), int64(EventId), int64(UserId));
+}
+
+std::vector<bbs::User> FBbsStore::Coming(int64_t EventId)
+{
+	std::vector<bbs::User> Out;
+	Query(TEXT("SELECT p.id, p.name FROM coming c JOIN players p ON p.id = c.player_id WHERE c.event_id = ? ORDER BY p.name COLLATE NOCASE, p.id"),
+		  [&Out](const FSQLitePreparedStatement& Row) { Out.push_back(bbs::User{GetInt(Row, 0), GetText(Row, 1)}); }, int64(EventId));
+	return Out;
+}
+
+FString FBbsStore::SoonEvent(int64 PlayerId)
+{
+	FString Out;
+	Query(TEXT("SELECT e.title FROM coming c JOIN events e ON e.id = c.event_id JOIN systems s ON s.id = e.system_id AND s.closed_at = 0 JOIN players p ON p.id = c.player_id "
+			   "WHERE c.player_id = ? AND e.starts_at > ? AND e.starts_at <= ? AND (s.id = 1 OR s.visitors > 0 OR s.group_key = p.group_key) ORDER BY e.starts_at, e.id LIMIT 1"),
+		  [&Out](const FSQLitePreparedStatement& Row) { Row.GetColumnValueByIndex(0, Out); }, PlayerId, Now(), Now() + int64(bbs::kEventSoon));
+	return Out;
+}
+
 std::vector<bbs::Offer> FBbsStore::Offers(int64_t UserId)
 {
 	std::vector<bbs::Offer> Out;
@@ -424,6 +513,8 @@ bool FBbsStore::ForgetPlayer(int64 PlayerId)
 	bOk = bOk && Run(TEXT("DELETE FROM rights WHERE player_id = ?"), PlayerId);
 	bOk = bOk && Run(TEXT("DELETE FROM poll_votes WHERE account = (SELECT account FROM players WHERE id = ?)"), PlayerId);
 	bOk = bOk && Run(TEXT("DELETE FROM offers WHERE player_id = ?"), PlayerId);
+	bOk = bOk && Run(TEXT("DELETE FROM events WHERE player_id = ?"), PlayerId);
+	bOk = bOk && Run(TEXT("DELETE FROM coming WHERE player_id = ?"), PlayerId);
 	bOk = bOk && Run(TEXT("UPDATE systems SET idle = '', idle_by = 0 WHERE idle_by = ?"), PlayerId);
 	bOk = bOk && Run(TEXT("UPDATE systems SET leader_id = 0 WHERE leader_id = ?"), PlayerId);
 	bOk = bOk && Run(TEXT("UPDATE systems SET offered_player = 0 WHERE offered_player = ?"), PlayerId);
@@ -969,6 +1060,7 @@ int FBbsStore::DeletePostsOf(int64_t UserId)
 	bOk = bOk && Run(TEXT("DELETE FROM message_reads WHERE message_id IN (SELECT id FROM messages WHERE author_id = ?)"), int64(UserId));
 	bOk = bOk && Run(TEXT("DELETE FROM messages WHERE author_id = ?"), int64(UserId));
 	bOk = bOk && Run(TEXT("DELETE FROM offers WHERE player_id = ?"), int64(UserId));
+	bOk = bOk && Run(TEXT("DELETE FROM events WHERE player_id = ?"), int64(UserId));
 	return Db.Execute(bOk ? TEXT("COMMIT") : TEXT("ROLLBACK")) && bOk ? static_cast<int>(Posts) : 0;
 }
 
@@ -1022,7 +1114,7 @@ std::vector<bbs::Report> FBbsStore::Reports()
 		  [&Out](const FSQLitePreparedStatement& Row) {
 			  bbs::Report Item;
 			  Item.Id = GetInt(Row, 0);
-			  Item.Kind = static_cast<bbs::Report::What>(FMath::Clamp<int64>(GetInt(Row, 1), 0, 3));
+			  Item.Kind = static_cast<bbs::Report::What>(FMath::Clamp<int64>(GetInt(Row, 1), 0, 4));
 			  Item.TargetId = GetInt(Row, 2);
 			  Item.AuthorId = GetInt(Row, 3);
 			  Item.Author = GetText(Row, 4);
@@ -1154,6 +1246,7 @@ bool FBbsStore::MoveSystem(int64_t SystemId, const std::string& GroupKey)
 		bOk = bOk && Run(TEXT("DELETE FROM carries WHERE system_id = ? OR (system_id = ? AND board_id IN (SELECT id FROM boards WHERE system_id = ?))"), int64(SystemId), int64(Target->Id), int64(SystemId));
 		bOk = bOk && Run(TEXT("UPDATE boards SET system_id = ?, position = position + ? WHERE system_id = ?"), int64(Target->Id), Last, int64(SystemId));
 		bOk = bOk && Run(TEXT("DELETE FROM rights WHERE system_id = ?"), int64(SystemId));
+		bOk = bOk && Run(TEXT("UPDATE events SET system_id = ? WHERE system_id = ?"), int64(Target->Id), int64(SystemId));
 		bOk = bOk && Run(TEXT("DELETE FROM systems WHERE id = ?"), int64(SystemId));
 	}
 	return Db.Execute(bOk ? TEXT("COMMIT") : TEXT("ROLLBACK")) && bOk;

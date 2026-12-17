@@ -43,6 +43,12 @@ std::u32string ImportText(const std::u32string& Text);
 // columns by 14 rows, or 80 by 25 if the text needs that. News is shown in place of READY, such as NEW MAIL.
 Screen DrawIdle(const std::string& Text, const std::string& Name, bool InUse, const std::string& News = {});
 
+// A time that a player typed, in UTC: 2026-12-24 18:00, 12-24 18:00, 18:00, or from now, such as 30m, 2h or 3d. Without a
+// year or a date it is the next such time. Nothing if it isn't one.
+std::optional<int64_t> ReadTime(const std::string& Text, int64_t Now);
+// How long that is, such as 2 d 5 h. For players who don't know what UTC is for them.
+std::string HowLong(int64_t Seconds);
+
 // The sound of new messages: two notes, one channel, 16 bits.
 constexpr int kChimeRate = 22050;
 std::vector<int16_t> MakeChime();
