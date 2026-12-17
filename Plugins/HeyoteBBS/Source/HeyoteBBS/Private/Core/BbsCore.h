@@ -119,7 +119,7 @@ struct PlayerInfo
 // Something a player reported, as it was then, so that deleting it doesn't hide it.
 struct Report
 {
-	enum class What { Post = 0, Mail = 1, Look = 2 };
+	enum class What { Post = 0, Mail = 1, Look = 2, Offer = 3 };
 
 	int64_t Id = 0;
 	What Kind = What::Post;
@@ -271,6 +271,20 @@ struct Message
 	std::string Body;
 };
 
+// Something a player sells or wants, on the trade board. The players hand it over themselves, in the game.
+struct Offer
+{
+	int64_t Id = 0;
+	User By;
+	// They want it, and don't have it.
+	bool Wanted = false;
+	std::string Item;
+	// What for. Empty is whatever somebody offers.
+	std::string Price;
+	int64_t PostedAt = 0;
+	int64_t EndsAt = 0;
+};
+
 class Store
 {
 public:
@@ -310,6 +324,12 @@ public:
 	virtual int Rights(int64_t SystemId, int64_t UserId) = 0;
 	virtual void SetRights(int64_t SystemId, int64_t UserId, int Rights) = 0;
 	virtual void SetCarried(int64_t SystemId, int64_t BoardId, bool Carried) = 0;
+
+	// Those that haven't ended, newest first, without those of players that this one has blocked.
+	virtual std::vector<Offer> Offers(int64_t UserId) = 0;
+	// False if the player's account has as many as it may.
+	virtual bool AddOffer(int64_t UserId, bool Wanted, const std::string& Item, const std::string& Price) = 0;
+	virtual bool DeleteOffer(int64_t OfferId) = 0;
 
 	// No light and no sound for new messages.
 	virtual bool IsSilent(int64_t UserId) = 0;
@@ -377,6 +397,8 @@ struct Host
 	int MaxSubject = 60;
 	int MaxBody = 4000;
 	int MaxIdle = 2000;
+	// For each player. 0 is no trade board.
+	int MaxOffers = 5;
 	std::function<std::vector<User>()> Online;
 	// Cleans up text a player wrote, such as removing bad language.
 	std::function<std::string(const std::string&)> Filter;
@@ -404,6 +426,7 @@ struct Device
 	bool HasMail = true;
 	// Whether it can connect to systems other than its own.
 	bool HasNetwork = true;
+	bool HasTrade = true;
 	// Whose system it starts on. Empty, or a group that has none, is the server's own.
 	std::string HomeGroup;
 	// How fast its text appears, to say so. 0 is at once.
@@ -434,7 +457,8 @@ public:
 
 private:
 	enum class View { Main, Boards, Messages, Read, Mailbox, ReadMail, Online, To, Subject, Body, Network, Manage, Carry, SystemName, BoardName, Members, MemberRights, Look,
-		Staff, Reports, OneReport, Players, OnePlayer, FindPlayer, Log, ServerBoards, ServerBoard, Move, OfferTo, GroupBoards };
+		Staff, Reports, OneReport, Players, OnePlayer, FindPlayer, Log, ServerBoards, ServerBoard, Move, OfferTo, GroupBoards,
+		Trade, OneOffer, OfferItem, OfferPrice, FindOffer };
 	static bool IsField(View V);
 	struct Line { size_t Start; size_t End; };
 	struct MenuItem { char32_t Key; std::string Text; int New; };
@@ -493,6 +517,16 @@ private:
 	void BackToReports();
 	std::vector<Action> Actions();
 	void OpenPlayer(int64_t Id, View Back);
+
+	void KeyTrade(char32_t K);
+	void KeyOneOffer(char32_t K);
+	// Asks for the text of one of the trade board's fields.
+	void AskTrade(View V);
+	void TradeEntered(const std::string& Text);
+	void ListOffers();
+	void DrawTrade();
+	void DrawOneOffer();
+	static std::string TitleOf(const Offer& O) { return (O.Wanted ? "Wanted: " : "Selling: ") + O.Item; }
 
 	void KeyStaff(char32_t K);
 	void KeyReports(char32_t K);
@@ -643,6 +677,12 @@ private:
 	int64_t GiveId_ = 0;
 	// The server's board that is getting another name. 0 for a new one.
 	int64_t RenameId_ = 0;
+	std::vector<Offer> Offers_;
+	Offer Offer_;
+	int OfferIndex_ = 0;
+	enum class Show { All, Selling, Wanted, Mine };
+	Show Show_ = Show::All;
+	std::string OfferFilter_;
 	Member Member_;
 	std::u32string NameText_;
 

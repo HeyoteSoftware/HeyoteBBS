@@ -66,6 +66,17 @@ The bottom line of the screen always shows the keys. The main ones:
 - A picture that was opened in a Windows text editor has the wrong letters in it, and those are put right.
 - Pictures don't move. Each is shown as it looks at the end.
 
+## The trade board
+
+**T** on the main menu. One list for the whole server, whatever board a player is connected to:
+
+- **Sell** something with **S**, or say what you **want** with **W**: what it is, then what for. Leave that empty to let others make an offer.
+- **Answer** an offer with **A**, which sends its owner private mail. The two players meet and trade in the game. The board never moves any items.
+- **F** finds offers by a word, and **V** shows only those for sale, those wanted, or your own.
+- **D** twice takes down your own. After seven days they go by themselves.
+
+Offers can be reported like messages, and moderators can delete them. Blocking a player hides theirs. A device without **Has Trade** doesn't have the trade board, and `MaxOffersPerPlayer=0` turns it off everywhere.
+
 ## Pinned and saved messages
 
 Each board and mailbox has a limit, and the oldest messages are dropped when it is full. Two kinds are kept:
@@ -95,6 +106,8 @@ So that one tribe can't drown out the others. All of these are in the settings. 
 | `MaxMessageLength` | 4000 | Characters, 100 to 20000 |
 | `MaxIdleTextLength` | 2000 | Characters on the idle screen of a board's terminals |
 | `MaxReportsPerHour` | 10 | What each account can report to the moderators. 0 is no limit. |
+| `MaxOffersPerPlayer` | 5 | What each account can have on the trade board at a time. 0 is no trade board. |
+| `OfferDays` | 7 | Days that an offer stays there, 1 to 365 |
 
 **They are all in the config file.** When the board opens, limits that the file doesn't have yet are added to it with their defaults, and what is there is never changed. In the editor that is the project's `DefaultGame.ini`. For a packaged server it is its own `Game.ini`, in `Saved/Config`, which counts over what the game came with. Changes there take effect when the server restarts. A value that can't work, such as a message length of -1, is raised or lowered to the nearest that does.
 

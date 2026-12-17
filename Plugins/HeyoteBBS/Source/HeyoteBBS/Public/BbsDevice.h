@@ -73,6 +73,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "HeyoteBBS")
 	bool bHasNetwork = true;
 
+	/** Whether it has the trade board, where players list what they sell and want. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "HeyoteBBS")
+	bool bHasTrade = true;
+
 	/** Whose board it starts on: the ID of a group, as in UBbsSubsystem::GetGroup. Empty is the server's own. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HeyoteBBS")
 	FString GroupId;

@@ -331,6 +331,87 @@ bool FBbsNewsTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsTradeTest, "HeyoteBBS.Trade", Flags)
+bool FBbsTradeTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	FBbsLimits Limits;
+	Limits.OffersPerPlayer = 2;
+	if (!TestTrue("Opens", T.Open(Limits)))
+	{
+		return false;
+	}
+	const bbs::User Alex{T.Store.Login(TEXT("steam:1|char:alex"), TEXT("Alex")), "Alex"};
+	const bbs::User Blake{T.Store.Login(TEXT("b"), TEXT("Blake")), "Blake"};
+	const bbs::User Casey{T.Store.Login(TEXT("c"), TEXT("Casey"), bbs::level::Moderator), "Casey"};
+	const int64 Twin = T.Store.Login(TEXT("steam:1|char:twin"), TEXT("Twin"));
+	bbs::Host Host = MakeHost();
+	Host.MaxOffers = 2;
+	int32 Written = 0;
+	Host.Written = [&Written](int64_t, int64_t) { ++Written; };
+
+	bbs::Session A(T.Store, Host, Alex, bbs::Device{"Terminal"});
+	Type(A, "t");
+	TestTrue("Empty", Shows(A, "Nothing here"));
+	Type(A, "s\n");
+	TestTrue("Needs an item", Shows(A, "Type what it is"));
+	Type(A, "50 metal\n");
+	TestTrue("Asks the price", Shows(A, "What you ask for it") && Shows(A, "Selling: 50 metal"));
+	Type(A, "200 hide\n");
+	TestTrue("Listed", Shows(A, "It is on the trade board") && Shows(A, "SELL 50 metal") && Shows(A, "200 hide") && Written == 1);
+	Type(A, "wNarcotics\n\n");
+	TestTrue("Wanted, with no price", Shows(A, "WANT Narcotics") && Shows(A, "make an offer"));
+	Type(A, "sOne more\n\n");
+	TestTrue("No more than that", Shows(A, "You can have 2 at a time") && T.Store.Offers(Alex.Id).size() == 2);
+	TestFalse("Nor with another character", T.Store.AddOffer(Twin, false, "Twin's", ""));
+	Type(A, "\na");
+	TestTrue("Can't answer their own", Shows(A, "This is your own"));
+	Type(A, "qv");
+	TestTrue("For sale", Shows(A, "50 metal") && !Shows(A, "Narcotics"));
+	Type(A, "v");
+	TestTrue("Wanted only", !Shows(A, "50 metal") && Shows(A, "Narcotics"));
+
+	bbs::Session B(T.Store, Host, Blake, bbs::Device{"Tablet", 44, 20});
+	Type(B, "tfHIDE\n");
+	TestTrue("Finds by price too", Shows(B, "50 metal") && !Shows(B, "Narcotics"));
+	Type(B, "\ndd");
+	TestTrue("Not another's", Shows(B, "only take down your own") && T.Store.Offers(Blake.Id).size() == 2);
+	Type(B, "a");
+	TestTrue("Goes right to the message", Shows(B, "Re: Selling: 50 metal"));
+	Type(B, "I have the hide.");
+	B.Key(bbs::key::Send);
+	TestTrue("Back at the trade board", Shows(B, "Sent to Alex") && Shows(B, "Trade board"));
+	TestEqual("Alex has it", T.Store.UnreadMail(Alex.Id), 1);
+	Type(B, "\n!!");
+	TestTrue("Reported", Shows(B, "Thank you"));
+	Type(B, "qqq");
+	TestTrue("Out of the search, then out", Shows(B, "Log off"));
+
+	bbs::Session C(T.Store, Host, Casey, bbs::Device{"Terminal"});
+	Type(C, "s\n\n");
+	TestTrue("The report", Shows(C, "Alex") && Shows(C, "the trade board") && Shows(C, "50 metal") && Shows(C, "200 hide"));
+	Type(C, "dd");
+	TestTrue("Deleted", Shows(C, "Deleted.") && T.Store.Offers(Blake.Id).size() == 1);
+	T.Store.SetMuted(Blake.Id, 60);
+	Type(B, "ts");
+	TestTrue("Muted", Shows(B, "You are muted"));
+
+	T.Store.SetBlocked(Blake.Id, Alex.Id, true);
+	TestEqual("Not from who they block", static_cast<int32>(T.Store.Offers(Blake.Id).size()), 0);
+	T.Store.DeletePostsOf(Alex.Id);
+	TestEqual("Gone with their posts", static_cast<int32>(T.Store.Offers(Alex.Id).size()), 0);
+	Host.MaxOffers = 0;
+	bbs::Session D(T.Store, Host, Alex, bbs::Device{"Terminal"});
+	TestFalse("No trade board", Shows(D, "Trade board"));
+
+	T.Store.Close();
+	Limits.OfferDays = 0;
+	T.Open(Limits);
+	T.Store.AddOffer(Blake.Id, false, "Old", "");
+	TestEqual("Over", static_cast<int32>(T.Store.Offers(Casey.Id).size()), 0);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsKeepTest, "HeyoteBBS.Keep", Flags)
 bool FBbsKeepTest::RunTest(const FString&)
 {
@@ -414,7 +495,7 @@ bool FBbsConfigTest::RunTest(const FString&)
 		FFileHelper::LoadFileToString(Text, *File);
 		return Text;
 	};
-	TestEqual("All are written to a new file", Settings->WriteMissingLimits(File), 12);
+	TestEqual("All are written to a new file", Settings->WriteMissingLimits(File), 14);
 	TestTrue("With what they are", Read().Contains(TEXT("[/Script/HeyoteBBS.BbsSettings]")) && Read().Contains(TEXT("MaxMailPerPlayer=77")) && Read().Contains(TEXT("MaxReportsPerHour=10")) && Read().Contains(FString(TEXT("SecondsBetweenMessages=10")) + LINE_TERMINATOR));
 	const FString Before = Read();
 	TestEqual("Not twice", Settings->WriteMissingLimits(File), 0);
@@ -422,7 +503,7 @@ bool FBbsConfigTest::RunTest(const FString&)
 
 	const FString Mine = TEXT("; Mine\n[/Script/HeyoteBBS.BbsSettings]\nSystemName=Caf\u00e9\nmaxmailperplayer = 5\n;MaxMessageLength=1\n\n[Other]\nMaxMessagesPerBoard=3\n");
 	FFileHelper::SaveStringToFile(Mine, *File, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-	TestEqual("Only what is missing", Settings->WriteMissingLimits(File), 11);
+	TestEqual("Only what is missing", Settings->WriteMissingLimits(File), 13);
 	const FString After = Read();
 	TestTrue("What was there stays", After.StartsWith(TEXT("; Mine\n[/Script/HeyoteBBS.BbsSettings]\nSystemName=Caf\u00e9\nmaxmailperplayer = 5\n;MaxMessageLength=1\n; ")) && After.EndsWith(TEXT("\n\n[Other]\nMaxMessagesPerBoard=3\n")));
 	// As Unreal reads it.

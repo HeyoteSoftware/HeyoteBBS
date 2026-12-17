@@ -68,6 +68,12 @@ static char32_t Lower(char32_t C)
 	return C >= U'A' && C <= U'Z' ? C + 32 : C;
 }
 
+static std::u32string Lowered(std::u32string Text)
+{
+	std::transform(Text.begin(), Text.end(), Text.begin(), Lower);
+	return Text;
+}
+
 static std::string Trim(const std::string& S)
 {
 	const auto Start = S.find_first_not_of(" \n");
@@ -385,7 +391,8 @@ void Session::Refresh()
 // Whether it is one line to type in, which KeyField does.
 bool Session::IsField(View V)
 {
-	return V == View::To || V == View::Subject || V == View::SystemName || V == View::BoardName || V == View::FindPlayer || V == View::OfferTo || V == View::ServerBoard;
+	return V == View::To || V == View::Subject || V == View::SystemName || V == View::BoardName || V == View::FindPlayer || V == View::OfferTo || V == View::ServerBoard ||
+		   V == View::OfferItem || V == View::OfferPrice || V == View::FindOffer;
 }
 
 void Session::Key(char32_t K)
@@ -441,6 +448,8 @@ void Session::Key(char32_t K)
 	case View::Read:
 	case View::ReadMail: KeyRead(K); break;
 	case View::Online: KeyOnline(K); break;
+	case View::Trade: KeyTrade(K); break;
+	case View::OneOffer: KeyOneOffer(K); break;
 	case View::Network: KeyNetwork(K); break;
 	case View::Manage: KeyManage(K); break;
 	case View::Carry: KeyCarry(K); break;
@@ -488,6 +497,10 @@ void Session::Open(View V)
 	{
 		Items_ = V == View::Mailbox ? Store_.Mail(User_.Id) : Store_.Messages(User_.Id, Boards_[static_cast<size_t>(BoardIndex_)].Id);
 		Selected_ = std::clamp(ItemIndex_, 0, std::max(0, static_cast<int>(Items_.size()) - 1));
+	}
+	else if (V == View::Trade)
+	{
+		ListOffers();
 	}
 	else if (V == View::Network)
 	{
@@ -614,6 +627,10 @@ std::vector<Session::MenuItem> Session::Menu()
 		Items.push_back({U's', Mine >= level::Sysop ? "Sysop menu" : "Moderate", Store_.ReportCount()});
 		Items.push_back({U'e', "Look of the terminals", 0});
 	}
+	if (Device_.HasTrade && Host_.MaxOffers > 0)
+	{
+		Items.push_back({U't', "Trade board", 0});
+	}
 	Items.push_back({U'i', Store_.IsSilent(User_.Id) ? "Silent mode: on" : "Silent mode: off", 0});
 	Items.push_back({U'o', "Who is online", 0});
 	if (System_.Id != Home_.Id)
@@ -656,6 +673,12 @@ void Session::KeyMain(char32_t K)
 	case U'r':
 		Selected_ = 0;
 		Open(View::Manage);
+		break;
+	case U't':
+		OfferIndex_ = 0;
+		Show_ = Show::All;
+		OfferFilter_.clear();
+		Open(View::Trade);
 		break;
 	case U'i':
 	{
@@ -1239,6 +1262,236 @@ void Session::KeyOnline(char32_t K)
 	}
 }
 
+void Session::ListOffers()
+{
+	const std::string Find = Encode(Lowered(Decode(OfferFilter_)));
+	Offers_ = Store_.Offers(User_.Id);
+	std::erase_if(Offers_, [&](const Offer& O) {
+		const bool bShown = Show_ == Show::All || (Show_ == Show::Mine ? O.By.Id == User_.Id : O.Wanted == (Show_ == Show::Wanted));
+		return !bShown || Encode(Lowered(Decode(O.Item + "\n" + O.Price))).find(Find) == std::string::npos;
+	});
+	Selected_ = std::clamp(OfferIndex_, 0, std::max(0, static_cast<int>(Offers_.size()) - 1));
+}
+
+void Session::AskTrade(View V)
+{
+	if (V != View::FindOffer)
+	{
+		if (const std::string Refusal = MutedRefusal(); !Refusal.empty())
+		{
+			Say(Refusal, true);
+			return;
+		}
+	}
+	NameText_.clear();
+	View_ = V;
+}
+
+void Session::KeyTrade(char32_t K)
+{
+	const bool bMoved = MoveSelection(K, static_cast<int>(Offers_.size()));
+	OfferIndex_ = Selected_;
+	if (bMoved)
+	{
+		return;
+	}
+	switch (Lower(K))
+	{
+	case key::Enter:
+		if (!Offers_.empty())
+		{
+			Offer_ = Offers_[static_cast<size_t>(Selected_)];
+			View_ = View::OneOffer;
+		}
+		break;
+	case U's':
+	case U'w':
+		Offer_ = Offer{};
+		Offer_.Wanted = Lower(K) == U'w';
+		AskTrade(View::OfferItem);
+		break;
+	case U'f': AskTrade(View::FindOffer); break;
+	case U'v':
+		Show_ = static_cast<Show>((static_cast<int>(Show_) + 1) % 4);
+		OfferIndex_ = 0;
+		ListOffers();
+		break;
+	case key::Escape:
+	case U'q':
+		if (!OfferFilter_.empty())
+		{
+			// First back to all of them.
+			OfferFilter_.clear();
+			OfferIndex_ = 0;
+			ListOffers();
+			break;
+		}
+		Open(View::Main);
+		break;
+	default: break;
+	}
+}
+
+void Session::TradeEntered(const std::string& Text)
+{
+	if (View_ == View::FindOffer)
+	{
+		OfferFilter_ = Text;
+		OfferIndex_ = 0;
+		Open(View::Trade);
+		return;
+	}
+	const std::string Clean = Trim(Host_.Filter(Text));
+	if (View_ == View::OfferItem)
+	{
+		if (Clean.empty())
+		{
+			Say("Type what it is, such as 50 metal.", true);
+			return;
+		}
+		Offer_.Item = Clean;
+		AskTrade(View::OfferPrice);
+		return;
+	}
+	// They can wait here, and press Enter again.
+	std::string Refusal = MutedRefusal();
+	Refusal = Refusal.empty() ? Host_.WriteRefusal() : Refusal;
+	if (!Refusal.empty())
+	{
+		Say(Refusal, true);
+		return;
+	}
+	const bool bAdded = Store_.AddOffer(User_.Id, Offer_.Wanted, Offer_.Item, Clean);
+	if (bAdded)
+	{
+		Show_ = Show::All;
+		OfferFilter_.clear();
+		Host_.Written(0, 0);
+	}
+	OfferIndex_ = 0;
+	Open(View::Trade);
+	Say(bAdded ? "It is on the trade board." : "You can have " + std::to_string(Host_.MaxOffers) + " at a time. Take one down first.", !bAdded);
+}
+
+void Session::KeyOneOffer(char32_t K)
+{
+	const bool bMine = Offer_.By.Id == User_.Id;
+	switch (Lower(K))
+	{
+	case key::Escape:
+	case U'q': Open(View::Trade); return;
+	case U'a':
+		if (bMine || !Device_.HasMail)
+		{
+			Say(bMine ? "This is your own." : "This device has no mail.", true);
+			return;
+		}
+		To_ = Offer_.By;
+		SubjectText_ = Decode("Re: " + TitleOf(Offer_)).substr(0, static_cast<size_t>(Host_.MaxSubject));
+		Compose(true, View::Trade);
+		return;
+	case U'!':
+		if (bMine)
+		{
+			Say("This is your own.", true);
+			return;
+		}
+		{
+			Report Item;
+			Item.Kind = Report::What::Offer;
+			Item.TargetId = Offer_.Id;
+			Item.AuthorId = Offer_.By.Id;
+			Item.Author = Offer_.By.Name;
+			Item.Place = "the trade board";
+			Item.Subject = TitleOf(Offer_);
+			Item.Body = Offer_.Price;
+			ReportItem(Item);
+		}
+		return;
+	case U'd':
+		if (const std::string Refusal = bMine ? std::string() : !IsStaff() ? std::string("You can only take down your own.") : StaffRefusal(Offer_.By.Id); !Refusal.empty())
+		{
+			Say(Refusal, true);
+		}
+		else if (!DeleteArmed_)
+		{
+			DeleteArmed_ = true;
+			Say("Press D again to take it down.");
+		}
+		else
+		{
+			const bool bDeleted = Store_.DeleteOffer(Offer_.Id);
+			if (bDeleted && !bMine)
+			{
+				Log("deleted an offer by " + NameOf(Offer_.By.Id, Offer_.By.Name) + ": " + TitleOf(Offer_));
+			}
+			Open(View::Trade);
+			Say(bDeleted ? "Taken down." : "Unable to take it down.", !bDeleted);
+		}
+		return;
+	default: return;
+	}
+}
+
+void Session::DrawTrade()
+{
+	static constexpr const char* Shown[] = {"everything", "for sale", "wanted", "your own"};
+	const int W = Screen_.Columns();
+	const bool bWide = W >= 60;
+	const int Count = static_cast<int>(Offers_.size());
+	Screen_.Put(1, 1, std::string("Trade board: ") + Shown[static_cast<int>(Show_)] + (OfferFilter_.empty() ? "" : " with \"" + OfferFilter_ + "\""), kLabel);
+	if (Count == 0)
+	{
+		Screen_.Put(2, FirstRow() + 1, OfferFilter_.empty() ? "Nothing here. Press S to sell something." : "Nothing like that here.", kNormal);
+	}
+	const int Top = ListTop(Selected_, Count);
+	const int NameX = bWide ? W - 17 : W;
+	const int PriceX = 6 + (NameX - 6) * 11 / 20;
+	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
+	{
+		const Offer& O = Offers_[static_cast<size_t>(i)];
+		const int Y = FirstRow() + i - Top;
+		const bool bSelected = i == Selected_;
+		if (bSelected)
+		{
+			Screen_.Fill(Y, kSelected);
+		}
+		Screen_.Put(1, Y, O.Wanted ? "WANT" : "SELL", bSelected ? kSelected : Attr(O.Wanted ? color::LightMagenta : color::LightGreen));
+		Screen_.Put(6, Y, O.Item, bSelected ? kSelected : kBright, PriceX - 7);
+		Screen_.Put(PriceX, Y, O.Price.empty() ? "make an offer" : O.Price, bSelected ? kSelected : O.Price.empty() ? kDim : kNormal, NameX - PriceX - 1);
+		if (bWide)
+		{
+			Screen_.Put(NameX, Y, O.By.Name, bSelected ? kSelected : kLabel, 16);
+		}
+	}
+	Help_ = bWide ? "Enter:Open  S:Sell  W:Want  F:Find  V:Show others  Q:Back" : "Enter S:Sell W:Want F:Find V:Show Q";
+}
+
+void Session::DrawOneOffer()
+{
+	const bool bMine = Offer_.By.Id == User_.Id;
+	Screen_.Put(1, 1, "Trade board", kLabel);
+	int Y = FirstRow() + 1;
+	const auto Row = [&](const char* Label, const std::string& Text, uint8_t InAttr) {
+		Screen_.Put(1, Y, Label, kDim);
+		const std::u32string All = Decode(Text);
+		for (const Line& L : Wrap(All, Screen_.Columns() - 11))
+		{
+			Screen_.Put(10, Y++, All.substr(L.Start, L.End - L.Start), InAttr);
+		}
+		++Y;
+	};
+	Row(Offer_.Wanted ? "Wanted" : "Selling", Offer_.Item, kBright);
+	Row(Offer_.Wanted ? "Gives" : "Asks", Offer_.Price.empty() ? "Make an offer" : Offer_.Price, kNormal);
+	Row("Player", NameAndNumber(Offer_.By.Name, Offer_.By.Id), kNormal);
+	Row("Until", Host_.FormatTime(Offer_.EndsAt), kNormal);
+	Help_ = bMine ? "D:Take it down  Q:Back" : std::string(Device_.HasMail ? "A:Answer by mail  " : "") + (IsStaff() ? "D:Delete  " : "") + "!:Report  Q:Back";
+	if (Screen_.Columns() < 60 && !bMine)
+	{
+		Help_ = std::string(Device_.HasMail ? "A:Answer " : "") + (IsStaff() ? "D:Delete " : "") + "!:Report Q:Back";
+	}
+}
+
 size_t Session::MaxText() const
 {
 	// Every player near such a terminal gets its text, so it is kept shorter.
@@ -1284,11 +1537,12 @@ void Session::KeyField(char32_t K)
 	const bool bName = View_ == View::SystemName || View_ == View::BoardName || View_ == View::ServerBoard;
 	const bool bOffer = View_ == View::OfferTo;
 	const bool bFind = View_ == View::FindPlayer || bOffer;
-	std::u32string& Field = bName || bFind ? NameText_ : bTo ? ToText_ : SubjectText_;
+	const bool bTrade = View_ == View::OfferItem || View_ == View::OfferPrice || View_ == View::FindOffer;
+	std::u32string& Field = bName || bFind || bTrade ? NameText_ : bTo ? ToText_ : SubjectText_;
 	const int Max = bName ? 24 : bTo || bFind ? 40 : Host_.MaxSubject;
 	if (K == key::Escape)
 	{
-		Open(bOffer ? (GiveId_ != 0 ? View::GroupBoards : View::Move) : bFind ? View::Players : View_ == View::ServerBoard ? View::ServerBoards : bName ? View::Manage : WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
+		Open(bTrade ? View::Trade : bOffer ? (GiveId_ != 0 ? View::GroupBoards : View::Move) : bFind ? View::Players : View_ == View::ServerBoard ? View::ServerBoards : bName ? View::Manage : WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
 		Say("Cancelled.");
 	}
 	else if (K == key::Back)
@@ -1301,6 +1555,11 @@ void Session::KeyField(char32_t K)
 	else if (K == key::Enter)
 	{
 		const std::string Text = Trim(Encode(Field));
+		if (bTrade)
+		{
+			TradeEntered(Text);
+			return;
+		}
 		if (bOffer)
 		{
 			OfferToEntered(Text);
@@ -1909,7 +2168,7 @@ void Session::Finish()
 		return;
 	}
 	ItemIndex_ = 0;
-	Open(WritingMail_ ? (WriteBack_ == View::Read ? View::Messages : View::Mailbox) : View::Messages);
+	Open(WritingMail_ ? (WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::Trade ? View::Trade : View::Mailbox) : View::Messages);
 	Say(WritingMail_ ? "Sent to " + NameAndNumber(To_.Name, To_.Id) + "." : "Posted.");
 	Host_.Written(ToId, BoardId);
 }
@@ -1941,6 +2200,8 @@ void Session::Draw()
 	case View::Read:
 	case View::ReadMail: DrawRead(); break;
 	case View::Online: DrawOnline(); break;
+	case View::Trade: DrawTrade(); break;
+	case View::OneOffer: DrawOneOffer(); break;
 	case View::Network: DrawNetwork(); break;
 	case View::Manage: DrawManage(); break;
 	case View::Carry: DrawCarry(); break;
@@ -1962,6 +2223,9 @@ void Session::Draw()
 	case View::BoardName:
 	case View::FindPlayer:
 	case View::OfferTo:
+	case View::OfferItem:
+	case View::OfferPrice:
+	case View::FindOffer:
 	case View::ServerBoard: DrawField(); break;
 	case View::Body: DrawBody(); break;
 	}
@@ -2278,9 +2542,18 @@ void Session::DrawField()
 	const bool bOffer = View_ == View::OfferTo;
 	const bool bFind = View_ == View::FindPlayer || bOffer;
 	const bool bName = View_ == View::SystemName || View_ == View::BoardName || bServer || bFind;
-	Screen_.Put(1, 1, bOffer ? (GiveId_ != 0 ? "Give it to a group" : "Offer your board") : bFind ? "Players" : bServer ? "The server's boards" : bName ? "Run the " + Host_.UserGroup.Name + " board" : WritingMail_ ? "Write private mail" : "Post to " + Boards_[static_cast<size_t>(BoardIndex_)].Name, kLabel);
-	Screen_.Put(1, 3, bOffer ? (GiveId_ != 0 ? "A player in that group:" : "Its leader (name, or number like #12):") : bFind ? "Part of a name, or a number like #12:" : bServer ? "Name of the board:" : View_ == View::SystemName ? "Name of your board on the network:" : bName ? "Name of the new board:" : bTo ? "To (name, or a number such as #12):" : "Subject:", kNormal);
-	const std::u32string& Field = bName ? NameText_ : bTo ? ToText_ : SubjectText_;
+	const bool bTrade = View_ == View::OfferItem || View_ == View::OfferPrice || View_ == View::FindOffer;
+	if (bTrade)
+	{
+		Screen_.Put(1, 1, View_ == View::FindOffer ? "Trade board" : View_ == View::OfferPrice ? TitleOf(Offer_) : Offer_.Wanted ? "Something you want" : "Something to sell", kLabel);
+		Screen_.Put(1, 3, View_ == View::FindOffer ? "Part of what it is called:" : View_ == View::OfferItem ? "What, and how much of it:" : Offer_.Wanted ? "What you give for it (or nothing):" : "What you ask for it (or nothing):", kNormal);
+	}
+	else
+	{
+		Screen_.Put(1, 1, bOffer ? (GiveId_ != 0 ? "Give it to a group" : "Offer your board") : bFind ? "Players" : bServer ? "The server's boards" : bName ? "Run the " + Host_.UserGroup.Name + " board" : WritingMail_ ? "Write private mail" : "Post to " + Boards_[static_cast<size_t>(BoardIndex_)].Name, kLabel);
+		Screen_.Put(1, 3, bOffer ? (GiveId_ != 0 ? "A player in that group:" : "Its leader (name, or number like #12):") : bFind ? "Part of a name, or a number like #12:" : bServer ? "Name of the board:" : View_ == View::SystemName ? "Name of your board on the network:" : bName ? "Name of the new board:" : bTo ? "To (name, or a number such as #12):" : "Subject:", kNormal);
+	}
+	const std::u32string& Field = bName || bTrade ? NameText_ : bTo ? ToText_ : SubjectText_;
 	// Keep the end of the text in view.
 	const size_t Width = static_cast<size_t>(Screen_.Columns() - 3);
 	const size_t Start = Field.size() > Width ? Field.size() - Width : 0;
@@ -2649,13 +2922,13 @@ void Session::KeyOneReport(char32_t K)
 	{
 		Store_.SetIdle(Report_.TargetId, std::string(), 0);
 	}
-	else if (!Store_.DeleteMessage(Report_.TargetId))
+	else if (Report_.Kind == Report::What::Offer ? !Store_.DeleteOffer(Report_.TargetId) : !Store_.DeleteMessage(Report_.TargetId))
 	{
 		Say("Unable to delete it.", true);
 		return;
 	}
 	Store_.CloseReport(Report_.Id);
-	Log(std::string(bLook ? "cleared the idle screen of " : "deleted a post by ") + About + ": " + Report_.Subject);
+	Log(std::string(bLook ? "cleared the idle screen of " : Report_.Kind == Report::What::Offer ? "deleted an offer by " : "deleted a post by ") + About + ": " + Report_.Subject);
 	BackToReports();
 	Say(bLook ? "Cleared." : "Deleted.");
 }
@@ -2714,7 +2987,7 @@ std::vector<Session::Action> Session::Actions()
 			Out.push_back({Kind, std::string(bBan ? "Ban " : "Mute ") + Time.Text, Time.Seconds});
 		}
 	}
-	Out.push_back({What::DeletePosts, "Delete all their posts", 0});
+	Out.push_back({What::DeletePosts, "Delete all posts and offers", 0});
 	if (Level() >= level::Sysop)
 	{
 		static constexpr const char* Names[] = {"Make an ordinary player", "Make a moderator", "Make a sysop"};
@@ -2896,7 +3169,7 @@ void Session::DrawStaff()
 
 void Session::DrawReports()
 {
-	static constexpr const char* Kinds[] = {"Post", "Mail", "Look"};
+	static constexpr const char* Kinds[] = {"Post", "Mail", "Look", "Offer"};
 	Screen_.Put(1, 1, "Reports", kLabel);
 	const int Count = static_cast<int>(Reports_.size());
 	if (Count == 0)
@@ -2924,7 +3197,7 @@ void Session::DrawOneReport()
 	Screen_.Put(1, 3, CanSettle(Report_) ? "Reported by " + NameAndNumber(Report_.Reporter.Name, Report_.Reporter.Id) + Others : "Reported by " + std::to_string(Report_.Reporters), kDim);
 	DrawMessage(Decode(Report_.Body));
 	const bool bWide = Screen_.Columns() >= 60;
-	const std::string Act = bLook ? (bWide ? "D:Clear screen  N:Take away name  " : "D:Clear N:Name ") : Report_.Kind == Report::What::Post ? (bWide ? "D:Delete  " : "D:Del ") : "";
+	const std::string Act = bLook ? (bWide ? "D:Clear screen  N:Take away name  " : "D:Clear N:Name ") : Report_.Kind != Report::What::Mail ? (bWide ? "D:Delete  " : "D:Del ") : "";
 	Help_ = Act + (bWide ? "L:Leave it  P:The player  Q:Back" : "L:Leave P:Player Q");
 }
 

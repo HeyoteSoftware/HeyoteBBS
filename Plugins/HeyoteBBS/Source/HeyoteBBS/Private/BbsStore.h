@@ -20,6 +20,9 @@ struct FBbsLimits
 	int32 VisitorShare = 25;
 	/** By each account. 0 is no limit. */
 	int32 ReportsPerHour = 10;
+	/** On the trade board, by each account. 0 is none at all. */
+	int32 OffersPerPlayer = 5;
+	int32 OfferDays = 7;
 };
 
 /** The board's database. Only the server has one. */
@@ -80,6 +83,9 @@ public:
 	virtual int RecentPosts(int64_t UserId, const std::string& GroupKey) override;
 	virtual bool DeleteMessage(int64_t MessageId) override;
 	virtual bool SetPinned(int64_t MessageId, bool bPinned) override;
+	virtual std::vector<bbs::Offer> Offers(int64_t UserId) override;
+	virtual bool AddOffer(int64_t UserId, bool bWanted, const std::string& Item, const std::string& Price) override;
+	virtual bool DeleteOffer(int64_t OfferId) override;
 	virtual bool IsSilent(int64_t UserId) override;
 	virtual void SetSilent(int64_t UserId, bool bSilent) override;
 	virtual int UnreadMail(int64_t UserId) override;

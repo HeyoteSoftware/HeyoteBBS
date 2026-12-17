@@ -196,6 +196,14 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 0))
 	int32 MaxReportsPerHour = 10;
 
+	/** What each account can have on the trade board at a time. 0 is no trade board. */
+	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 0, ClampMax = 100))
+	int32 MaxOffersPerPlayer = 5;
+
+	/** How long an offer stays on the trade board. */
+	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 1, ClampMax = 365, Units = "days"))
+	int32 OfferDays = 7;
+
 	/** How long a player must wait between messages. */
 	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 0, Units = "s"))
 	float SecondsBetweenMessages = 10.f;

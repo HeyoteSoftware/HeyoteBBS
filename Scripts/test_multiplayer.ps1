@@ -156,6 +156,17 @@ try {
     Wait-Player (Start-Player 'hana3' 'Hana' 'hana' "wait 1;light Dock terminal=NEW MAIL;walk Dock terminal;wait 1;$(Shot 'light_terminal')quit" -Tribe 'Foxes') 'hana3'
     $server.Kill(); $server.WaitForExit()
 
+    # Jo sells something, Kit answers on a tablet, and Jo takes it down.
+    $server = Start-Server 'server12'
+    $jo = Start-Player 'jo' 'Jo' 'jo' ("wait 1;walk Dock terminal;wait 1;use;expect Station Net;type ts50 metal;key 1;type 200 hide;key 1;expect on the trade board;screen;$(Shot 'trade')" +
+        'wait 20;expect new mail from Kit;key 1;type dd;expect Taken down;type q;type m;key 1;expect I have the hide;screen;type qqq;closed;quit')
+    for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\jo.log") -and (Select-String -Path "$out\jo.log" -Pattern 'SCRIPT saw: on the trade' -Quiet)); $i++) { Start-Sleep 1 }
+    $kit = Start-Player 'kit' 'Kit' 'kit' ("wait 1;walk Tablet B;wait 1;use;expect picked up;tablet;expect Station Net;type t;expect SELL 50 metal;$(Shot 'trade_tablet')key 1;expect 200 hide;screen;type aI have the hide.;" +
+        'key 13;expect Sent to Jo;type qq;closed;quit')
+    Wait-Player $jo 'jo'
+    Wait-Player $kit 'kit'
+    $server.Kill(); $server.WaitForExit()
+
     # The server goes back to the first backup, from before that and without Alex's long post.
     $backup = (Get-ChildItem "$out\Backups\board-*-daily.sqlite" | Sort-Object Name | Select-Object -First 1).Name
     $server = Start-Server 'server10' "`"-ExecCmds=Bbs.Restore $backup`""

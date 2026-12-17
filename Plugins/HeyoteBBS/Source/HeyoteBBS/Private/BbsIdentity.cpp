@@ -41,6 +41,8 @@ void UBbsSettings::ClampLimits()
 	AtLeast(MaxMessageLength, 100, 20000);
 	AtLeast(MaxIdleTextLength, 100, 20000);
 	AtLeast(MaxReportsPerHour, 0);
+	AtLeast(MaxOffersPerPlayer, 0, 100);
+	AtLeast(OfferDays, 1, 365);
 	AtLeast(MaxMessagesPerBoard, 1);
 	AtLeast(MaxMessagesOnServer, 0);
 	AtLeast(MaxMailPerPlayer, 1);
@@ -67,6 +69,8 @@ int32 UBbsSettings::WriteMissingLimits(const FString& ConfigFile) const
 		{TEXT("MaxIdleTextLength"), TEXT("Characters on the screen that terminals show while nobody uses them.")},
 		{TEXT("SecondsBetweenMessages"), TEXT("How long a player must wait between messages.")},
 		{TEXT("MaxReportsPerHour"), TEXT("What each account can report to the moderators in an hour. 0 is no limit.")},
+		{TEXT("MaxOffersPerPlayer"), TEXT("What each account can have on the trade board at a time. 0 is no trade board.")},
+		{TEXT("OfferDays"), TEXT("Days that an offer stays on the trade board, 1 to 365.")},
 		{TEXT("MaxBoardsPerGroup"), TEXT("Boards that each group, such as a tribe, can host, 1 to 50.")},
 		{TEXT("MaxMessagesPerGroup"), TEXT("Messages on all of a group's boards together. 0 is no limit.")},
 		{TEXT("MaxVisitorShare"), TEXT("How much of a group's full boards visitors can take up, in percent.")},

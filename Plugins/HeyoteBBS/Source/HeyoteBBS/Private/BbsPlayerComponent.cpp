@@ -501,6 +501,7 @@ void UBbsPlayerComponent::OpenSession(ABbsDevice* Device, const FString& Proof)
 	Host.MaxSubject = Settings.MaxSubjectLength;
 	Host.MaxBody = Settings.MaxMessageLength;
 	Host.MaxIdle = Settings.MaxIdleTextLength;
+	Host.MaxOffers = Settings.MaxOffersPerPlayer;
 	if (Settings.PlayerId == EBbsPlayerId::CharacterName)
 	{
 		Host.Notice = "TEST MODE: mail is NOT private. Anyone can log on with your name.";
@@ -556,6 +557,7 @@ void UBbsPlayerComponent::OpenSession(ABbsDevice* Device, const FString& Proof)
 	Info.Rows = Device->Rows;
 	Info.HasMail = Device->bHasMail;
 	Info.HasNetwork = Device->bHasNetwork;
+	Info.HasTrade = Device->bHasTrade;
 	Info.HomeGroup = ToUtf8(Device->GroupId);
 	Info.Baud = Device->BaudRate < 0 ? GetDefault<UBbsSettings>()->BaudRate : Device->BaudRate;
 	for (const FString& Tag : Device->BoardTags)

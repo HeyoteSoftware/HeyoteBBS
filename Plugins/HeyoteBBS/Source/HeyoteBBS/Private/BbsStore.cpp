@@ -9,7 +9,7 @@
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 
-static constexpr int32 SchemaVersion = 9;
+static constexpr int32 SchemaVersion = 10;
 
 static FString ToFString(const std::string& S)
 {
@@ -231,8 +231,15 @@ bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArra
 		{
 			bOk = bOk && Db.Execute(Sql);
 		}
+	}
+	if (Version < 10)
+	{
+		bOk = bOk && Db.Execute(TEXT("CREATE TABLE offers(id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER NOT NULL, wanted INTEGER NOT NULL, item TEXT NOT NULL, price TEXT NOT NULL, "
+									 "posted_at INTEGER NOT NULL, ends_at INTEGER NOT NULL)"));
+		bOk = bOk && Db.Execute(TEXT("CREATE INDEX offers_player ON offers(player_id)"));
 		bOk = bOk && Db.SetUserVersion(SchemaVersion);
 	}
+	bOk = bOk && Run(TEXT("DELETE FROM offers WHERE ends_at <= ?"), Now());
 	// What is kept about players isn't kept for longer than it is needed.
 	bOk = bOk && Run(TEXT("DELETE FROM sanctions WHERE muted_until <= ? AND banned_until <= ?"), Now(), Now());
 	bOk = bOk && Run(TEXT("DELETE FROM reports WHERE closed_at > 0 AND closed_at < ?"), Now() - 90 * 86400);
@@ -311,6 +318,43 @@ void FBbsStore::MarkSeen(int64 PlayerId, bool bMail, bool bPosts)
 	}
 }
 
+std::vector<bbs::Offer> FBbsStore::Offers(int64_t UserId)
+{
+	std::vector<bbs::Offer> Out;
+	Query(TEXT("SELECT o.id, p.id, p.name, o.wanted, o.item, o.price, o.posted_at, o.ends_at FROM offers o JOIN players p ON p.id = o.player_id "
+			   "WHERE o.ends_at > ? AND p.id NOT IN (SELECT other_id FROM blocks WHERE player_id = ?) ORDER BY o.id DESC LIMIT 1000"),
+		  [&Out](const FSQLitePreparedStatement& Row) {
+			  bbs::Offer O;
+			  O.Id = GetInt(Row, 0);
+			  O.By = bbs::User{GetInt(Row, 1), GetText(Row, 2)};
+			  O.Wanted = GetInt(Row, 3) != 0;
+			  O.Item = GetText(Row, 4);
+			  O.Price = GetText(Row, 5);
+			  O.PostedAt = GetInt(Row, 6);
+			  O.EndsAt = GetInt(Row, 7);
+			  Out.push_back(std::move(O));
+		  },
+		  Now(), int64(UserId));
+	return Out;
+}
+
+bool FBbsStore::AddOffer(int64_t UserId, bool bWanted, const std::string& Item, const std::string& Price)
+{
+	Run(TEXT("DELETE FROM offers WHERE ends_at <= ?"), Now());
+	// All characters of an account together.
+	if (Item.empty() || Count(TEXT("SELECT COUNT(*) FROM offers WHERE player_id IN (SELECT id FROM players WHERE account = (SELECT account FROM players WHERE id = ?))"), UserId) >= Limits.OffersPerPlayer)
+	{
+		return false;
+	}
+	return Run(TEXT("INSERT INTO offers(player_id, wanted, item, price, posted_at, ends_at) VALUES(?, ?, ?, IFNULL(?, ''), ?, ?)"), int64(UserId), int32(bWanted), ToFString(Item), ToFString(Price), Now(),
+			   Now() + int64(Limits.OfferDays) * 86400);
+}
+
+bool FBbsStore::DeleteOffer(int64_t OfferId)
+{
+	return Run(TEXT("DELETE FROM offers WHERE id = ?"), int64(OfferId));
+}
+
 bool FBbsStore::IsSilent(int64_t UserId)
 {
 	return Count(TEXT("SELECT silent FROM players WHERE id = ?"), UserId) != 0;
@@ -335,6 +379,7 @@ bool FBbsStore::ForgetPlayer(int64 PlayerId)
 	bOk = bOk && Run(TEXT("DELETE FROM mail WHERE from_id = ? OR to_id = ?"), PlayerId, PlayerId);
 	bOk = bOk && Run(TEXT("DELETE FROM blocks WHERE player_id = ? OR other_id = ?"), PlayerId, PlayerId);
 	bOk = bOk && Run(TEXT("DELETE FROM rights WHERE player_id = ?"), PlayerId);
+	bOk = bOk && Run(TEXT("DELETE FROM offers WHERE player_id = ?"), PlayerId);
 	bOk = bOk && Run(TEXT("UPDATE systems SET idle = '', idle_by = 0 WHERE idle_by = ?"), PlayerId);
 	bOk = bOk && Run(TEXT("UPDATE systems SET leader_id = 0 WHERE leader_id = ?"), PlayerId);
 	bOk = bOk && Run(TEXT("UPDATE systems SET offered_player = 0 WHERE offered_player = ?"), PlayerId);
@@ -871,6 +916,7 @@ int FBbsStore::DeletePostsOf(int64_t UserId)
 	bool bOk = Db.Execute(TEXT("BEGIN IMMEDIATE"));
 	bOk = bOk && Run(TEXT("DELETE FROM message_reads WHERE message_id IN (SELECT id FROM messages WHERE author_id = ?)"), int64(UserId));
 	bOk = bOk && Run(TEXT("DELETE FROM messages WHERE author_id = ?"), int64(UserId));
+	bOk = bOk && Run(TEXT("DELETE FROM offers WHERE player_id = ?"), int64(UserId));
 	return Db.Execute(bOk ? TEXT("COMMIT") : TEXT("ROLLBACK")) && bOk ? static_cast<int>(Posts) : 0;
 }
 
@@ -924,7 +970,7 @@ std::vector<bbs::Report> FBbsStore::Reports()
 		  [&Out](const FSQLitePreparedStatement& Row) {
 			  bbs::Report Item;
 			  Item.Id = GetInt(Row, 0);
-			  Item.Kind = static_cast<bbs::Report::What>(FMath::Clamp<int64>(GetInt(Row, 1), 0, 2));
+			  Item.Kind = static_cast<bbs::Report::What>(FMath::Clamp<int64>(GetInt(Row, 1), 0, 3));
 			  Item.TargetId = GetInt(Row, 2);
 			  Item.AuthorId = GetInt(Row, 3);
 			  Item.Author = GetText(Row, 4);
