@@ -85,6 +85,7 @@ public:
 	virtual std::optional<bbs::Message> Read(int64_t UserId, int64_t MessageId) override;
 	virtual bool Post(int64_t UserId, int64_t InBoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey = {}, const std::vector<std::string>& Choices = {}) override;
 	virtual std::optional<bbs::Poll> GetPoll(int64_t UserId, int64_t MessageId) override;
+	virtual std::vector<bbs::Message> OpenPolls(int64_t UserId, int64_t InBoardId) override;
 	virtual bool Vote(int64_t UserId, int64_t MessageId, int Choice) override;
 	virtual int RecentPosts(int64_t UserId, const std::string& GroupKey) override;
 	virtual bool DeleteMessage(int64_t MessageId) override;

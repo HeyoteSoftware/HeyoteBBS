@@ -384,6 +384,20 @@ std::optional<bbs::Poll> FBbsStore::GetPoll(int64_t UserId, int64_t MessageId)
 	return Out;
 }
 
+std::vector<bbs::Message> FBbsStore::OpenPolls(int64_t UserId, int64_t InBoardId)
+{
+	std::vector<bbs::Message> Out;
+	Query(TEXT("SELECT m.id, m.subject FROM polls p JOIN messages m ON m.id = p.message_id WHERE m.board_id = ? AND p.ends_at > ? AND m.author_id NOT IN (SELECT other_id FROM blocks WHERE player_id = ?) "
+			   "AND NOT EXISTS(SELECT 1 FROM poll_votes v JOIN players a ON a.account = v.account WHERE v.message_id = p.message_id AND a.id = ?) ORDER BY m.id DESC"),
+		  [&Out](const FSQLitePreparedStatement& Row) {
+			  bbs::Message& M = Out.emplace_back();
+			  M.Id = GetInt(Row, 0);
+			  M.Subject = GetText(Row, 1);
+		  },
+		  int64(InBoardId), Now(), int64(UserId), int64(UserId));
+	return Out;
+}
+
 bool FBbsStore::Vote(int64_t UserId, int64_t MessageId, int Choice)
 {
 	bool bVoted = false;

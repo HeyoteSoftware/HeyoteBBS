@@ -101,7 +101,7 @@ try {
         "key 11;key 1;expect What Gus;key 5;key 5;key 1;expect Given;screen;$(Shot 'rights')type qq;key 5;key 1;expect Trim;screen;$(Shot 'look')key 5;key 5;key 1;expect Idle screen of;" +
         "type |14THE WOLVES;key 1;key 1;type |09Knock before you enter;key 19;expect READY;$(Shot 'idle_preview')key 13;expect The terminals show it;type qqq;closed;walk Wolves terminal;wait 2;$(Shot 'idle_world')quit") -Tribe 'Wolves'
     for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\leader.log") -and (Select-String -Path "$out\leader.log" -Pattern 'SCRIPT saw' -Quiet)); $i++) { Start-Sleep 1 }
-    $gus = Start-Player 'member' 'Gus' 'gus' ('wait 1;walk Lounge terminal;use;expect Station Net;expect Run the Wolves;type r;key 5;key 5;key 1;type Raids;key 1;expect Added;' +
+    $gus = Start-Player 'member' 'Gus' 'gus' ('wait 1;walk Lounge terminal;use;expect Station Net;type x;expect Run the Wolves;type r;key 5;key 5;key 1;type Raids;key 1;expect Added;' +
         'key 4;key 4;key 4;key 4;key 4;key 4;key 1;expect have the right;screen;type qq;closed;quit') -Tribe 'Wolves'
     Wait-Player $lead 'leader'
     Wait-Player $gus 'member'
@@ -120,7 +120,7 @@ try {
     $troll = Start-Player 'troll' 'Casey' 'casey' ('wait 1;walk Lounge terminal;use;expect Station Net;type b;key 1;type pCheap gold;key 1;type Visit my site;key 13;expect Posted;' +
         'wait 100;expect You are banned;closed;wait 6;use;wait 3;closed;quit')
     for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\troll.log") -and (Select-String -Path "$out\troll.log" -Pattern 'SCRIPT saw: Posted' -Quiet)); $i++) { Start-Sleep 1 }
-    $sysop = Start-Player 'sysop' 'Alex' 'alex' ("wait 1;walk Dock terminal;use;expect Station Net;expect Sysop menu;expect player has reported;type s;expect 1 to settle;$(Shot 'sysop_menu')" +
+    $sysop = Start-Player 'sysop' 'Alex' 'alex' ("wait 1;walk Dock terminal;use;expect Station Net;type x;expect Sysop menu;expect player has reported;type s;expect 1 to settle;$(Shot 'sysop_menu')" +
         "key 1;key 1;expect Reported by Blake;screen;$(Shot 'report')type dd;expect Deleted;type q;key 5;key 1;type fcasey;key 1;key 1;expect Mute for an hour;key 5;key 5;key 5;key 5;key 5;key 1;" +
         "expect again: Ban for a day;key 1;expect Banned until;screen;$(Shot 'ban')type qq;key 5;key 1;expect Ban for a day;screen;$(Shot 'staff_log')type qqq;closed;quit")
     for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\sysop.log") -and (Select-String -Path "$out\sysop.log" -Pattern 'SCRIPT saw: Sysop' -Quiet)); $i++) { Start-Sleep 1 }
@@ -135,7 +135,7 @@ try {
     $giver = Start-Player 'giver' 'Dana' 'dana' ('wait 1;walk Dock terminal;use;expect Station Net;type r;key 5;key 5;key 5;key 5;key 5;key 5;key 1;expect Offer it to a leader;' +
         "key 1;type Eli;key 1;expect Offered;screen;$(Shot 'offer')wait 1;type qqq;closed;quit") -Tribe 'Wolves'
     Wait-Player $giver 'giver'
-    Wait-Player (Start-Player 'taker' 'Eli' 'eli' ('wait 1;walk Lounge terminal;use;expect Station Net;expect 1 new;type r;expect 1 offered;key 5;key 5;key 5;key 5;key 5;key 5;key 1;expect Take over;' +
+    Wait-Player (Start-Player 'taker' 'Eli' 'eli' ('wait 1;walk Lounge terminal;use;expect Station Net;type x;expect 1 new;type r;expect 1 offered;key 5;key 5;key 5;key 5;key 5;key 5;key 1;expect Take over;' +
         "key 5;key 5;$(Shot 'takeover')key 1;expect again;key 1;expect on yours now;screen;key 5;key 5;key 5;key 5;key 5;key 5;key 1;key 5;key 1;key 1;expect reopen it for;$(Shot 'closed')" +
         'key 5;key 1;key 1;expect open again;expect General (;expect Raids;type q;quit') -Tribe 'Foxes') 'taker'
     $server.Kill(); $server.WaitForExit()
@@ -143,7 +143,7 @@ try {
     # Hana carries a tablet. Her light and sound tell of mail and the Wolves' posts. Then she turns on silent mode.
     $server = Start-Server 'server11'
     $hana = Start-Player 'hana' 'Hana' 'hana' ("wait 1;walk Tablet B;wait 1;use;expect picked up;turn 90;wait 1;light Tablet B=;tablet;expect Station Net;type q;closed;chimes 0;" +
-        "light Tablet B=NEW MAIL;light Dock terminal=NEW MAIL;light Public kiosk=;light Tablet A=;chimes 1;$(Shot 'light_tablet')tablet;expect 1 new;type m;key 1;expect Psst;type qqq;closed;light Tablet B=;light Dock terminal=;" +
+        "light Tablet B=NEW MAIL;light Dock terminal=NEW MAIL;light Public kiosk=;light Tablet A=;chimes 1;$(Shot 'light_tablet')tablet;expect Psst;key 1;expect Hana;type q;type q;type m;key 1;expect Psst;type qqq;closed;light Tablet B=;light Dock terminal=;" +
         "light Tablet B=NEW POSTS;chimes 2;tablet;expect Station Net;type i;expect No light or sound;screen;type q;closed;wait 35;expect new mail;light Tablet B=;light Dock terminal=;chimes 2;quit") -Tribe 'Foxes'
     for ($i = 0; $i -lt 100 -and -not ((Test-Path "$out\hana.log") -and (Select-String -Path "$out\hana.log" -Pattern 'SCRIPT saw: Station' -Quiet)); $i++) { Start-Sleep 1 }
     $ivo = Start-Player 'ivo' 'Ivo' 'ivo' ('wait 1;walk Foxes terminal;wait 1;use;expect Foxes @;type mwhana;key 1;type Psst;key 1;type Here.;key 13;expect Sent to Hana;type q;' +

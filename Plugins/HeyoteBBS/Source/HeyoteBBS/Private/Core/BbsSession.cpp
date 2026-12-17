@@ -242,6 +242,16 @@ Session::Session(Store& InStore, Host InHost, User InUser, Device InDevice)
 		}
 	}
 	Connect(System_);
+	// The notice can be a warning, which is on the main menu.
+	if (Host_.NewsFirst && Host_.Notice.empty())
+	{
+		FindNews();
+		if (!News_.empty())
+		{
+			View_ = View::News;
+			NewsFirst_ = true;
+		}
+	}
 	Draw();
 }
 
@@ -392,6 +402,13 @@ void Session::Refresh()
 	{
 		Draw();
 	}
+	else if (View_ == View::News)
+	{
+		const int Was = Selected_;
+		Open(View::News);
+		Selected_ = std::clamp(Was, 0, std::max(0, static_cast<int>(News_.size()) - 1));
+		Draw();
+	}
 	else if (View_ == View::Read && Poll_)
 	{
 		// Others are voting too.
@@ -455,6 +472,7 @@ void Session::Key(char32_t K)
 	else switch (View_)
 	{
 	case View::Main: KeyMain(K); break;
+	case View::News: KeyNews(K); break;
 	case View::Boards: KeyBoards(K); break;
 	case View::Messages:
 	case View::Mailbox: KeyMessages(K); break;
@@ -495,9 +513,11 @@ void Session::Key(char32_t K)
 
 void Session::Open(View V)
 {
+	// Once they have been anywhere else, it is a screen like any other.
+	NewsFirst_ = NewsFirst_ && V == View::News;
 	View_ = V;
 	DeleteArmed_ = ReportArmed_ = ActionArmed_ = false;
-	if (V == View::Main || V == View::Boards)
+	if (V == View::Main || V == View::Boards || V == View::News)
 	{
 		Boards_ = Store_.Boards(User_.Id, System_.Id);
 		if (System_.Id == kMainSystem && !Device_.BoardTags.empty())
@@ -507,6 +527,10 @@ void Session::Open(View V)
 			});
 		}
 		Selected_ = V == View::Boards ? std::clamp(BoardIndex_, 0, std::max(0, static_cast<int>(Boards_.size()) - 1)) : 0;
+		if (V == View::News)
+		{
+			FindNews();
+		}
 	}
 	else if (V == View::Messages || V == View::Mailbox)
 	{
@@ -660,6 +684,7 @@ std::vector<Session::MenuItem> Session::Menu()
 	{
 		Items.push_back({U't', "Trade board", 0});
 	}
+	Items.push_back({U'w', "What's new", 0});
 	Items.push_back({U'i', Store_.IsSilent(User_.Id) ? "Silent mode: on" : "Silent mode: off", 0});
 	Items.push_back({U'o', "Who is online", 0});
 	if (System_.Id != Home_.Id)
@@ -721,6 +746,7 @@ void Session::KeyMain(char32_t K)
 		break;
 	}
 	case U'o': Open(View::Online); break;
+	case U'w': Open(View::News); break;
 	case U's':
 		Selected_ = 0;
 		Open(View::Staff);
@@ -737,6 +763,222 @@ void Session::KeyMain(char32_t K)
 		break;
 	default: Closed_ = true; break;
 	}
+}
+
+void Session::FindNews()
+{
+	News_.clear();
+	using What = NewsItem::What;
+	constexpr size_t kEach = 3;
+	if (Device_.HasMail)
+	{
+		size_t Unread = 0;
+		for (const Message& M : Store_.Mail(User_.Id))
+		{
+			if (M.Unread && ++Unread <= kEach)
+			{
+				News_.push_back({What::Mail, M.Author + ": " + M.Subject, M.Id});
+			}
+		}
+		if (Unread > kEach)
+		{
+			News_.push_back({What::Mailbox, "and " + std::to_string(Unread - kEach) + " more"});
+		}
+	}
+	const auto Own = Host_.GroupSystems && !Host_.UserGroup.Key.empty() ? Store_.SystemOfGroup(Host_.UserGroup.Key) : std::nullopt;
+	if (Host_.MaxEvents > 0)
+	{
+		std::vector<int64_t> Systems{kMainSystem, System_.Id};
+		if (Own)
+		{
+			Systems.push_back(Own->Id);
+		}
+		size_t Soon = 0;
+		const int64_t Now = Host_.Now();
+		for (const Event& E : Store_.Events(User_.Id, Systems))
+		{
+			if (E.StartsAt > Now && E.StartsAt <= Now + 86400 && ++Soon <= kEach)
+			{
+				News_.push_back({What::Event, "In " + HowLong(E.StartsAt - Now) + ": " + E.Title, E.Id});
+			}
+		}
+	}
+	if (Level() >= level::Moderator)
+	{
+		if (const int Reports = Store_.ReportCount(); Reports > 0)
+		{
+			News_.push_back({What::Reports, std::to_string(Reports) + " to settle"});
+		}
+	}
+	if (Host_.GroupSystems && Device_.HasNetwork)
+	{
+		const std::vector<MoveItem> Waiting = Moves(false);
+		const auto Offered = std::count_if(Waiting.begin(), Waiting.end(), [](const MoveItem& M) { return M.Kind == MoveItem::What::TakeOver || M.Kind == MoveItem::What::Bring; });
+		if (Offered > 0)
+		{
+			News_.push_back({What::Offered, Offered == 1 ? "A board for your group" : std::to_string(Offered) + " boards for your group"});
+		}
+	}
+	size_t Polls = 0;
+	for (const Board& B : Boards_)
+	{
+		for (const Message& M : CanVote() ? Store_.OpenPolls(User_.Id, B.Id) : std::vector<Message>())
+		{
+			if (++Polls <= kEach)
+			{
+				News_.push_back({What::Poll, M.Subject.starts_with("Poll: ") ? M.Subject.substr(6) : M.Subject, M.Id, B.Id});
+			}
+		}
+	}
+	for (const Board& B : Boards_)
+	{
+		if (B.Unread > 0)
+		{
+			News_.push_back({What::Board, B.Name + ": " + std::to_string(B.Unread) + " new", 0, B.Id});
+		}
+	}
+	if (Own && Own->Id != System_.Id && Device_.HasNetwork)
+	{
+		int Unread = 0;
+		for (const Board& B : Store_.Boards(User_.Id, Own->Id))
+		{
+			// What it only carries isn't its own.
+			Unread += B.SystemId == Own->Id ? B.Unread : 0;
+		}
+		if (Unread > 0)
+		{
+			News_.push_back({What::Own, Own->Name + ": " + std::to_string(Unread) + " new", Own->Id});
+		}
+	}
+}
+
+void Session::KeyNews(char32_t K)
+{
+	if (MoveSelection(K, static_cast<int>(News_.size())))
+	{
+		return;
+	}
+	if (K == key::Enter)
+	{
+		if (!News_.empty())
+		{
+			// Not a reference, as opening it makes the list again.
+			const NewsItem Item = News_[static_cast<size_t>(Selected_)];
+			OpenNews(Item);
+		}
+		return;
+	}
+	const bool bFirst = NewsFirst_;
+	Open(View::Main);
+	// The keys of the menu work here too. Whoever came from the menu goes back to it.
+	if (K != key::Escape && (bFirst || Lower(K) != U'q'))
+	{
+		KeyMain(K);
+	}
+}
+
+void Session::OpenNews(const NewsItem& Item)
+{
+	using What = NewsItem::What;
+	const auto OpenIn = [this](View List, int64_t Id) {
+		ItemIndex_ = 0;
+		Open(List);
+		const auto Found = std::find_if(Items_.begin(), Items_.end(), [Id](const Message& M) { return M.Id == Id; });
+		if (Found == Items_.end())
+		{
+			Say("That message has been deleted.", true);
+			return;
+		}
+		OpenItem(static_cast<int>(Found - Items_.begin()));
+	};
+	switch (Item.Kind)
+	{
+	case What::Mail: OpenIn(View::Mailbox, Item.Id); break;
+	case What::Mailbox:
+		ItemIndex_ = 0;
+		Open(View::Mailbox);
+		break;
+	case What::Event:
+	{
+		EventIndex_ = 0;
+		Open(View::Calendar);
+		const auto Found = std::find_if(Events_.begin(), Events_.end(), [&Item](const Event& E) { return E.Id == Item.Id; });
+		if (Found == Events_.end())
+		{
+			Say("That event is off the calendar.", true);
+			break;
+		}
+		Selected_ = EventIndex_ = static_cast<int>(Found - Events_.begin());
+		Event_ = *Found;
+		Coming_ = Store_.Coming(Event_.Id);
+		View_ = View::OneEvent;
+		break;
+	}
+	case What::Reports:
+		Selected_ = 0;
+		Open(View::Reports);
+		break;
+	case What::Offered:
+		Selected_ = 0;
+		Open(View::Manage);
+		break;
+	case What::Own:
+		if (const auto S = Store_.GetSystem(Item.Id); S && CanEnter(*S))
+		{
+			Connect(*S);
+		}
+		else
+		{
+			Say("No answer.", true);
+		}
+		break;
+	case What::Poll:
+	case What::Board:
+	{
+		Open(View::Boards);
+		const auto Found = std::find_if(Boards_.begin(), Boards_.end(), [&Item](const Board& B) { return B.Id == Item.BoardId; });
+		if (Found == Boards_.end())
+		{
+			Say("That board is no longer here.", true);
+			break;
+		}
+		Selected_ = BoardIndex_ = static_cast<int>(Found - Boards_.begin());
+		if (Item.Kind == What::Poll)
+		{
+			OpenIn(View::Messages, Item.Id);
+			break;
+		}
+		ItemIndex_ = 0;
+		Open(View::Messages);
+		break;
+	}
+	}
+}
+
+void Session::DrawNews()
+{
+	// As in NewsItem::What.
+	static constexpr const char* Names[] = {"Mail", "", "Event", "Poll", "Board", "Yours", "Reports", "Offer"};
+	const int Count = static_cast<int>(News_.size());
+	Screen_.Put(1, 1, NewsFirst_ ? Banner_ : "What's new", NewsFirst_ ? Attr(color::LightGreen) : kLabel);
+	if (Count == 0)
+	{
+		Screen_.Put(2, FirstRow() + 1, "Nothing is new.", kNormal);
+	}
+	const int Top = ListTop(Selected_, Count);
+	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
+	{
+		const NewsItem& Item = News_[static_cast<size_t>(i)];
+		const int Y = FirstRow() + i - Top;
+		const bool bSelected = i == Selected_;
+		if (bSelected)
+		{
+			Screen_.Fill(Y, kSelected);
+		}
+		Screen_.Put(1, Y, Names[static_cast<size_t>(Item.Kind)], bSelected ? kSelected : kLabel);
+		Screen_.Put(10, Y, Item.Text, bSelected ? kSelected : kBright);
+	}
+	Help_ = std::string(Count > 0 ? "Enter:Open  " : "") + (NewsFirst_ ? "Esc:Main menu  Q:Log off" : "Q:Back");
 }
 
 void Session::KeyNetwork(char32_t K)
@@ -2631,6 +2873,7 @@ void Session::Draw()
 	switch (View_)
 	{
 	case View::Main: DrawMain(); break;
+	case View::News: DrawNews(); break;
 	case View::Boards: DrawBoards(); break;
 	case View::Messages:
 	case View::Mailbox: DrawMessages(); break;

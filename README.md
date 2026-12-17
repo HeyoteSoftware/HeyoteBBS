@@ -66,6 +66,12 @@ The bottom line of the screen always shows the keys. The main ones:
 - A picture that was opened in a Windows text editor has the wrong letters in it, and those are put right.
 - Pictures don't move. Each is shown as it looks at the end.
 
+## What's new
+
+Players who connect first see what is new for them, if anything is: unread mail, events in the next day, polls they haven't voted in, and boards with new posts, also on their own group's board. Moderators see how many reports are waiting. **Enter** opens the selected one, the main menu's keys work right away, and **Esc** goes to the menu. **W** on the menu shows it again.
+
+Turn it off with **Whats New First** in the settings. It also doesn't come first when the main menu has a warning to show.
+
 ## The calendar
 
 **C** on the main menu shows what is planned, soonest first: on the server, on the player's own group's board, and on the board they are connected to.

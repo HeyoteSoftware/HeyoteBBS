@@ -349,6 +349,8 @@ public:
 	virtual bool Post(int64_t UserId, int64_t BoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey = {}, const std::vector<std::string>& Choices = {}) = 0;
 	// Nothing if the message isn't a poll.
 	virtual std::optional<Poll> GetPoll(int64_t UserId, int64_t MessageId) = 0;
+	// Those on a board that haven't ended, and that this player's account hasn't voted in. Without the text.
+	virtual std::vector<Message> OpenPolls(int64_t UserId, int64_t BoardId) = 0;
 	// One for each account, in place of any they had. False if it has ended or is gone.
 	virtual bool Vote(int64_t UserId, int64_t MessageId, int Choice) = 0;
 	// How many times the group has posted in the last hour to boards that it doesn't host.
@@ -464,6 +466,8 @@ struct Host
 	int MaxIdle = 2000;
 	// For each player. 0 is no trade board.
 	int MaxOffers = 5;
+	// Whether a player sees what is new before the main menu, if anything is.
+	bool NewsFirst = false;
 	// The game tells what happens to groups.
 	bool HasGroupLog = false;
 	// On each calendar. 0 is no calendar.
@@ -529,12 +533,20 @@ public:
 	bool SawOwnSystem() const { return SawOwn_; }
 
 private:
-	enum class View { Main, Boards, Messages, Read, Mailbox, ReadMail, Online, To, Subject, Body, Network, Manage, Carry, SystemName, BoardName, Members, MemberRights, Look,
+	enum class View { Main, News, Boards, Messages, Read, Mailbox, ReadMail, Online, To, Subject, Body, Network, Manage, Carry, SystemName, BoardName, Members, MemberRights, Look,
 		Staff, Reports, OneReport, Players, OnePlayer, FindPlayer, Log, ServerBoards, ServerBoard, Move, OfferTo, GroupBoards,
 		Trade, OneOffer, OfferItem, OfferPrice, FindOffer, PollQuestion, PollChoice, Calendar, OneEvent, EventTitle, EventWhen, EventPlace };
 	static bool IsField(View V);
 	struct Line { size_t Start; size_t End; };
 	struct MenuItem { char32_t Key; std::string Text; int New; };
+	struct NewsItem
+	{
+		enum class What { Mail, Mailbox, Event, Poll, Board, Own, Reports, Offered };
+		What Kind;
+		std::string Text;
+		int64_t Id = 0;
+		int64_t BoardId = 0;
+	};
 	struct Action
 	{
 		enum class What { Mute, Ban, DeletePosts, Level };
@@ -626,6 +638,10 @@ private:
 	void DrawServerBoards();
 
 	void KeyMain(char32_t K);
+	void KeyNews(char32_t K);
+	void FindNews();
+	void OpenNews(const NewsItem& Item);
+	void DrawNews();
 	void KeyBoards(char32_t K);
 	void KeyMessages(char32_t K);
 	void KeyRead(char32_t K);
@@ -766,6 +782,9 @@ private:
 	int64_t GiveId_ = 0;
 	// The server's board that is getting another name. 0 for a new one.
 	int64_t RenameId_ = 0;
+	std::vector<NewsItem> News_;
+	// What is new came before the menu, so leaving it is logging off.
+	bool NewsFirst_ = false;
 	std::vector<Event> Events_;
 	Event Event_;
 	int EventIndex_ = 0;

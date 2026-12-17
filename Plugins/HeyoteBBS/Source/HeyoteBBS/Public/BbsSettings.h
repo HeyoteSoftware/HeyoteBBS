@@ -211,6 +211,10 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 1, ClampMax = 365, Units = "days"))
 	int32 OfferDays = 7;
 
+	/** Players who connect see what is new before the main menu, if anything is. */
+	UPROPERTY(config, EditAnywhere, Category = "HeyoteBBS")
+	bool bWhatsNewFirst = true;
+
 	/** How long players can vote in a poll. */
 	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 1, ClampMax = 365, Units = "days"))
 	int32 PollDays = 7;

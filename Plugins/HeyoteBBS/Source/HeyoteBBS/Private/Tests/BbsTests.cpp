@@ -756,6 +756,85 @@ bool FBbsReadOnlyTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsWhatsNewTest, "HeyoteBBS.WhatsNew", Flags)
+bool FBbsWhatsNewTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const bbs::User Alex{T.Store.Login(TEXT("a"), TEXT("Alex")), "Alex"};
+	const bbs::User Blake{T.Store.Login(TEXT("b"), TEXT("Blake")), "Blake"};
+	const int64 General = T.Store.Boards(Alex.Id, 1)[0].Id;
+	const int64 Now = FDateTime::UtcNow().ToUnixTimestamp();
+	bbs::Host Host = MakeHost();
+	Host.NewsFirst = true;
+	Host.GroupSystems = true;
+	Host.UserGroup = bbs::Group{"w", "Wolves", false};
+	const bbs::Device Device{"Terminal"};
+	{
+		bbs::Session S(T.Store, Host, Blake, Device);
+		TestTrue("Nothing new, so the menu", Shows(S, "Message boards"));
+		Type(S, "w");
+		TestTrue("It says so", Shows(S, "Nothing is new."));
+		Type(S, "q");
+		TestTrue("Back to the menu", Shows(S, "Message boards") && !S.Closed());
+	}
+
+	for (int32 i = 1; i <= 5; ++i)
+	{
+		T.Store.SendMail(Alex.Id, Blake.Id, "Letter " + std::to_string(i), "Text");
+	}
+	T.Store.Post(Alex.Id, General, "Water", "Who has some?");
+	T.Store.Post(Alex.Id, General, "Poll: Hunt?", "1. Yes\n2. No", "", {"Yes", "No"});
+	T.Store.AddEvent(Alex.Id, 1, "Boss fight", "", Now + 7260);
+	T.Store.AddEvent(Alex.Id, 1, "Next week", "", Now + 7 * 86400);
+	const int64 Wolves = T.Store.CreateSystem("w", "Wolves");
+	T.Store.Post(Alex.Id, T.Store.AddBoard(Wolves, "Den"), "Raid", "x", "w");
+
+	bbs::Session S(T.Store, Host, Blake, Device);
+	TestTrue("Comes first", Shows(S, "CONNECT") && !Shows(S, "Message boards"));
+	TestTrue("The newest mail", Shows(S, "Alex: Letter 5") && Shows(S, "Alex: Letter 3") && !Shows(S, "Letter 2") && Shows(S, "and 2 more"));
+	TestTrue("The event that is soon", Shows(S, "In 2 h") && Shows(S, "Boss fight") && !Shows(S, "Next week"));
+	TestTrue("The poll and the boards", Shows(S, "Poll     Hunt?") && Shows(S, "General: 2 new") && Shows(S, "Wolves: 1 new"));
+	TestFalse("Not the staff's", Shows(S, "to settle"));
+	const auto Go = [&](int32 Row) {
+		TUniquePtr<bbs::Session> Out = MakeUnique<bbs::Session>(T.Store, Host, Blake, Device);
+		for (int32 i = 0; i < Row; ++i)
+		{
+			Out->Key(bbs::key::Down);
+		}
+		Out->Key(bbs::key::Enter);
+		return Out;
+	};
+	// From the last to the first, so that what is read doesn't move the others.
+	TestTrue("Opens their own board", Shows(*Go(7), "Wolves @"));
+	TestTrue("Opens the board", Shows(*Go(6), "Water"));
+	TestTrue("Opens the poll", Shows(*Go(5), "Press a number to vote"));
+	TestTrue("Opens the event", Shows(*Go(4), "Coming (1): Alex"));
+	TestTrue("Opens the mailbox", Shows(*Go(3), "Letter 1"));
+	TestTrue("Opens the mail", Shows(*Go(0), "Letter 5") && T.Store.UnreadMail(Blake.Id) == 4);
+
+	Type(S, "b");
+	TestTrue("The menu's keys work", Shows(S, "General"));
+	bbs::Session Q(T.Store, Host, Blake, Device);
+	Type(Q, "q");
+	TestTrue("Logs off", Q.Closed());
+	bbs::Session E(T.Store, Host, Blake, Device);
+	E.Key(bbs::key::Escape);
+	TestTrue("To the menu", Shows(E, "Message boards") && !E.Closed());
+	T.Store.Vote(Blake.Id, T.Store.Messages(Blake.Id, General)[0].Id, 0);
+	Type(E, "w");
+	TestFalse("Voted", Shows(E, "Hunt?"));
+
+	bbs::Session NoMail(T.Store, Host, Blake, bbs::Device{"Board", 80, 25, {}, false, false});
+	TestTrue("No mail where there is none, and no network", !Shows(NoMail, "Letter") && !Shows(NoMail, "Wolves: 1"));
+	Host.Notice = "NOT private";
+	TestTrue("A warning comes first", Shows(bbs::Session(T.Store, Host, Blake, Device), "NOT private"));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsKeepTest, "HeyoteBBS.Keep", Flags)
 bool FBbsKeepTest::RunTest(const FString&)
 {
