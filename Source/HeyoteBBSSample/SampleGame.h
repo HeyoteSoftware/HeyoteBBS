@@ -69,6 +69,8 @@ public:
 	/** Only known on the server. */
 	FString Tribe;
 	bool bLeadsTribe = false;
+	/** As if they haven't bought the game, so they can only read. */
+	bool bGuest = false;
 
 	/** For the HUD. */
 	FString Notice;

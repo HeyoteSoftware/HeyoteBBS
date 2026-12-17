@@ -707,6 +707,55 @@ bool FBbsGroupLogTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsReadOnlyTest, "HeyoteBBS.ReadOnly", Flags)
+bool FBbsReadOnlyTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const bbs::User Alex{T.Store.Login(TEXT("a"), TEXT("Alex")), "Alex"};
+	const bbs::User Blake{T.Store.Login(TEXT("b"), TEXT("Blake")), "Blake"};
+	const int64 General = T.Store.Boards(Alex.Id, 1)[0].Id;
+	T.Store.Post(Alex.Id, General, "Poll: Hunt?", "1. Yes\n2. No", "", {"Yes", "No"});
+	T.Store.AddEvent(Alex.Id, 1, "Boss fight", "", FDateTime::UtcNow().ToUnixTimestamp() + 600);
+	T.Store.CreateSystem("w", "Wolves");
+	bool bBought = false;
+	bbs::Host Host = MakeHost();
+	Host.GroupSystems = true;
+	Host.UserGroup = bbs::Group{"w", "Wolves", true};
+	Host.ReadOnlyReason = [&bBought] { return bBought ? std::string() : std::string("Buy it to write."); };
+	const auto Try = [&](const char* Keys) {
+		bbs::Session S(T.Store, Host, Blake, bbs::Device{"Terminal"});
+		Type(S, Keys);
+		return Shows(S, "Buy it to write.");
+	};
+	for (const char* Keys : {"b\np", "b\nv", "b\n\nr", "b\n\nm", "mw", "ts", "ca"})
+	{
+		TestTrue(FString(TEXT("Can't write: ")) + FString(Keys).Replace(TEXT("\n"), TEXT(" Enter ")), Try(Keys));
+	}
+	bbs::Session S(T.Store, Host, Blake, bbs::Device{"Terminal"});
+	Type(S, "b\n\n");
+	TestTrue("Reads", Shows(S, "Poll: Hunt?") && Shows(S, "Yes"));
+	Type(S, "1");
+	TestTrue("Votes", Shows(S, "Voted."));
+	Type(S, "!!");
+	TestEqual("Reports", static_cast<int32>(T.Store.Reports().size()), 1);
+	Type(S, "qqqc\nc");
+	TestTrue("Comes", Shows(S, "You are coming"));
+	bBought = true;
+	TestFalse("Writes once it is bought", Try("b\np"));
+
+	// Who could write when they started, but no longer.
+	bbs::Session W(T.Store, Host, Blake, bbs::Device{"Terminal"});
+	Type(W, "b\npHello\nText");
+	bBought = false;
+	W.Key(bbs::key::Send);
+	TestTrue("Nothing is sent", Shows(W, "Buy it to write.") && T.Store.Messages(Alex.Id, General).size() == 1);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsKeepTest, "HeyoteBBS.Keep", Flags)
 bool FBbsKeepTest::RunTest(const FString&)
 {

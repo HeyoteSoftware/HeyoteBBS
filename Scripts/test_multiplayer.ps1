@@ -199,6 +199,13 @@ try {
     Wait-Player $wes2 'wes2'
     $server.Kill(); $server.WaitForExit()
 
+    # A player who can only read: no posts, answers or mail, but Uma's poll gets their vote.
+    $server = Start-Server 'server17'
+    $guest = Start-Player 'guest' 'Gwen' 'gwen' ('wait 1;walk Dock terminal;wait 1;use;expect Station Net;type b;key 1;expect Where to hunt;type p;expect Guests can only read;key 5;key 4;key 1;expect Press a number;' +
+        'type r;expect Guests can only read;type 1;expect 3 players have voted;screen;type qqqmw;expect Guests can only read;type qq;closed;quit') -Tribe 'Loners?Guest=1'
+    Wait-Player $guest 'guest'
+    $server.Kill(); $server.WaitForExit()
+
     # The server goes back to the first backup, from before that and without Alex's long post.
     $backup = (Get-ChildItem "$out\Backups\board-*-daily.sqlite" | Sort-Object Name | Select-Object -First 1).Name
     $server = Start-Server 'server10' "`"-ExecCmds=Bbs.Restore $backup`""

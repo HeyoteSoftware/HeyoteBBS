@@ -3204,6 +3204,10 @@ std::string Session::Until(int64_t Time) const
 
 std::string Session::MutedRefusal()
 {
+	if (const std::string Reason = Host_.ReadOnlyReason(); !Reason.empty())
+	{
+		return Reason;
+	}
 	const int64_t Time = Store_.GetStanding(User_.Id).MutedUntil;
 	return Time == 0 ? std::string() : "You are muted " + Until(Time) + ".";
 }

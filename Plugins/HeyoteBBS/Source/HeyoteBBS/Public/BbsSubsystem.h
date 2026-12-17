@@ -17,6 +17,9 @@ DECLARE_DELEGATE_RetVal_OneParam(FString, FBbsFilterText, const FString&);
 /** Returns the name of the character that a player is playing. */
 DECLARE_DELEGATE_RetVal_OneParam(FString, FBbsGetCharacterName, const APlayerController*);
 
+/** Returns why a player can only read, to show to them. Empty if they can write too. */
+DECLARE_DELEGATE_RetVal_OneParam(FString, FBbsGetReadOnlyReason, const APlayerController*);
+
 /** A tribe, clan, guild or whatever the game has. */
 struct FBbsGroup
 {
@@ -61,6 +64,12 @@ public:
 
 	/** Set this on the server if the character's name isn't the player state's player name. */
 	FBbsGetCharacterName GetCharacterName;
+
+	/**
+	 * Set this on the server if some players can only read, such as those who haven't bought something. They can still
+	 * vote, say that they are coming to an event, block and report. It is asked each time, so buying works at once.
+	 */
+	FBbsGetReadOnlyReason GetReadOnlyReason;
 
 	/**
 	 * Set this on the server to let groups run boards. It decides who can read a group's private boards, so

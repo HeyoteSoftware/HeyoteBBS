@@ -76,6 +76,20 @@ The bottom line of the screen always shows the keys. The main ones:
 
 An event stays for three hours after it starts. `MaxEventsPerCalendar` is how many each calendar can have, and 0 is no calendar.
 
+## Players who can only read
+
+A game can let some players read but not write, such as those who haven't bought something. Set this on the server:
+
+```cpp
+Bbs->GetReadOnlyReason.BindLambda([](const APlayerController* Player) {
+	return MyGame::HasBought(Player) ? FString() : FString(TEXT("Buy the mod to write. You can read everything."));
+});
+```
+
+They read boards and mail as before, and can vote, say they are coming to an event, block and report. They can't post, reply, send mail, add offers, polls and events, or rename what a group runs. The server has to know for sure who has bought it, so don't let the player's own game say so.
+
+In the sample, add `?Guest=1` to the address to join as such a player.
+
 ## Polls
 
 Press **V** in a board's list of messages to start one: type the question, then two to eight choices, then Enter on an empty line. It stands on the board like any other message, so it can be pinned, answered, reported and deleted.

@@ -39,6 +39,10 @@ ASampleGameMode::ASampleGameMode()
 void ASampleGameMode::BeginPlay()
 {
 	Super::BeginPlay();
+	GetGameInstance()->GetSubsystem<UBbsSubsystem>()->GetReadOnlyReason.BindLambda([](const APlayerController* Player) {
+		const ASamplePlayerController* Sample = Cast<ASamplePlayerController>(Player);
+		return Sample && Sample->bGuest ? FString(TEXT("Guests can only read.")) : FString();
+	});
 	GetGameInstance()->GetSubsystem<UBbsSubsystem>()->GetGroup.BindLambda([](const APlayerController* Player) {
 		FBbsGroup Group;
 		if (const ASamplePlayerController* Sample = Cast<ASamplePlayerController>(Player))
@@ -99,6 +103,7 @@ FString ASampleGameMode::InitNewPlayer(APlayerController* Player, const FUniqueN
 	}
 	Sample->Tribe = Tribe;
 	Sample->bLeadsTribe = bFirst;
+	Sample->bGuest = UGameplayStatics::HasOption(Options, TEXT("Guest"));
 	return Error;
 }
 

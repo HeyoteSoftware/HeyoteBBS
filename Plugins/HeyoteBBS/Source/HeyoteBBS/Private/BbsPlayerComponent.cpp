@@ -534,6 +534,10 @@ void UBbsPlayerComponent::OpenSession(ABbsDevice* Device, const FString& Proof)
 		return Bbs->FilterText.IsBound() ? ToUtf8(Bbs->FilterText.Execute(ToFString(Text))) : Text;
 	};
 	Host.FormatTime = [](int64_t Time) { return ToUtf8(FDateTime::FromUnixTimestamp(Time).ToString(TEXT("%Y-%m-%d %H:%M"))); };
+	Host.ReadOnlyReason = [this, Bbs] {
+		const APlayerController* Player = Cast<APlayerController>(GetOwner());
+		return Player && Bbs->GetReadOnlyReason.IsBound() ? ToUtf8(Bbs->GetReadOnlyReason.Execute(Player)) : std::string();
+	};
 	Host.WriteRefusal = [this, Bbs] { return ToUtf8(Bbs->GetWriteRefusal(PlayerNumber)); };
 	Host.Written = [this, Bbs](int64_t ToId, int64_t) {
 		Bbs->OnWritten(PlayerNumber);

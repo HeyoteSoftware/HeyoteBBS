@@ -476,6 +476,8 @@ struct Host
 	std::function<int64_t()> Now = [] { return static_cast<int64_t>(std::time(nullptr)); };
 	// Why the player may not send now, or empty if they may. They keep what they wrote, and can try again.
 	std::function<std::string()> WriteRefusal;
+	// Why this player can only read, such as that they haven't bought the mod. Empty if they can write.
+	std::function<std::string()> ReadOnlyReason = [] { return std::string(); };
 	// Called after something was written. ToId is 0 for a post.
 	std::function<void(int64_t ToId, int64_t BoardId)> Written;
 	// Called after something was reported.
