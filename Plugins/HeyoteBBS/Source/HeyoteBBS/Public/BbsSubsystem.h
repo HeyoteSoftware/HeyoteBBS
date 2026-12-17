@@ -84,7 +84,8 @@ public:
 
 	/**
 	 * Deletes a player, and everything they wrote or were sent, for good. PlayerNumber is the one shown
-	 * after their name. Also the server console command Bbs.ForgetPlayer.
+	 * after their name. Also the server console command Bbs.ForgetPlayer. Their name can stay in the list of what
+	 * staff have done, and a mute or ban lasts until it ends.
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "HeyoteBBS")
 	bool ForgetPlayer(int64 PlayerNumber);
@@ -123,6 +124,8 @@ private:
 	void DoDailyWork();
 
 	FTimerHandle DailyTimer;
+	/** The backup that is being restored, which must not be deleted to make room for another. */
+	FString Restoring;
 	TSharedPtr<FBbsStore> Store;
 	bool bOpenFailed = false;
 	TMap<int64, double> LastWritten;

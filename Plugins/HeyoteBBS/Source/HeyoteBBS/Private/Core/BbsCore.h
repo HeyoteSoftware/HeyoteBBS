@@ -346,7 +346,7 @@ public:
 	virtual bool RenameBoard(int64_t BoardId, const std::string& Name) = 0;
 
 	// Every group's system, closed ones too.
-	virtual std::vector<GroupBoard> GroupBoards() = 0;
+	virtual std::vector<GroupBoard> GroupBoards(bool Counts = true) = 0;
 	// The group a player was in the last time they used the board.
 	virtual Group GroupOf(int64_t UserId) = 0;
 	// Lets another group take it over. An empty key takes that back.
@@ -414,7 +414,8 @@ public:
 
 	void Key(char32_t K);
 	// Text from the player's own computer. It is only ever text, never commands.
-	void Paste(const std::string& Utf8);
+	// Cut is whether its end is missing already.
+	void Paste(const std::string& Utf8, bool Cut = false);
 	// What the player just copied, once. Empty if nothing.
 	std::string TakeCopied();
 	// Shows a line at the bottom of the screen, such as "New mail".
@@ -428,6 +429,7 @@ public:
 private:
 	enum class View { Main, Boards, Messages, Read, Mailbox, ReadMail, Online, To, Subject, Body, Network, Manage, Carry, SystemName, BoardName, Members, MemberRights, Look,
 		Staff, Reports, OneReport, Players, OnePlayer, FindPlayer, Log, ServerBoards, ServerBoard, Move, OfferTo, GroupBoards };
+	static bool IsField(View V);
 	struct Line { size_t Start; size_t End; };
 	struct MenuItem { char32_t Key; std::string Text; int New; };
 	struct Action
@@ -446,7 +448,10 @@ private:
 		GroupBoard Board;
 	};
 	// What this player can do now. Those for their own system come first.
-	std::vector<MoveItem> Moves();
+	// Without Counts, the numbers of boards and messages are 0, which is much faster.
+	std::vector<MoveItem> Moves(bool Counts = true);
+	// Whether it can still be done, as the list was made earlier.
+	bool IsCurrent(const MoveItem& Item);
 	static std::string SizeOf(const GroupBoard& B);
 	// The second press does it.
 	void DoMove(const MoveItem& Item);

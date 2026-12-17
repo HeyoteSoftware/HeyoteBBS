@@ -199,7 +199,7 @@ void UBbsPlayerComponent::PasteText(const FString& Text)
 		ServerKeys(PendingKeys);
 		PendingKeys.Reset();
 	}
-	ServerPaste(Text.Left(MaxPaste));
+	ServerPaste(Text.Left(MaxPaste), Text.Len() > MaxPaste);
 }
 
 FString UBbsPlayerComponent::GetScreenText() const
@@ -488,7 +488,7 @@ void UBbsPlayerComponent::ServerKeys_Implementation(const TArray<uint16>& Keys)
 	}
 }
 
-void UBbsPlayerComponent::ServerPaste_Implementation(const FString& Text)
+void UBbsPlayerComponent::ServerPaste_Implementation(const FString& Text, bool bCut)
 {
 	if (!Session || Text.Len() > MaxPaste)
 	{
@@ -502,7 +502,7 @@ void UBbsPlayerComponent::ServerPaste_Implementation(const FString& Text)
 		return;
 	}
 	LastPasteAt = Now;
-	Session->Session.Paste(ToUtf8(Text));
+	Session->Session.Paste(ToUtf8(Text), bCut);
 }
 
 void UBbsPlayerComponent::ClientCopied_Implementation(const FString& Text)

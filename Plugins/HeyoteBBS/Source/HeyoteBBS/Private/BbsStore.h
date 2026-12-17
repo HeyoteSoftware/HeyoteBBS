@@ -93,7 +93,7 @@ public:
 	virtual void AddLog(const std::string& Who, const std::string& What) override;
 	virtual std::vector<bbs::LogLine> StaffLog() override;
 	virtual bool RenameBoard(int64_t InBoardId, const std::string& Name) override;
-	virtual std::vector<bbs::GroupBoard> GroupBoards() override;
+	virtual std::vector<bbs::GroupBoard> GroupBoards(bool bCounts = true) override;
 	virtual bbs::Group GroupOf(int64_t UserId) override;
 	virtual bool OfferSystem(int64_t SystemId, const std::string& GroupKey, int64_t ToUser) override;
 	virtual bool CloseSystem(int64_t SystemId) override;

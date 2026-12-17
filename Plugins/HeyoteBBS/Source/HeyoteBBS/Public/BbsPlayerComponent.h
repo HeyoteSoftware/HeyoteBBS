@@ -100,7 +100,7 @@ private:
 	UFUNCTION(Server, Reliable)
 	void ServerKeys(const TArray<uint16>& Keys);
 	UFUNCTION(Server, Reliable)
-	void ServerPaste(const FString& Text);
+	void ServerPaste(const FString& Text, bool bCut);
 	UFUNCTION(Server, Reliable)
 	void ServerClose();
 	UFUNCTION(Server, Reliable)

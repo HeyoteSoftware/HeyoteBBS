@@ -164,7 +164,11 @@ bool FBbsStoreTest::RunTest(const FString&)
 	TestEqual("Messages are still there", static_cast<int32>(T.Store.Messages(Blake, General).size()), 3);
 	TestEqual("A board taken out of the settings is hidden", static_cast<int32>(T.Store.Boards(Blake).size()), 1);
 
+	const int64 Own = T.Store.CreateSystem("a", "Alexis's");
+	T.Store.SetIdle(Own, "By Alexis", Alex);
+	T.Store.OfferSystem(Own, "x", Alex);
 	TestTrue("Forgets", T.Store.ForgetPlayer(Alex));
+	TestTrue("What they wrote on the terminals too", T.Store.GetSystem(Own)->Idle.empty() && T.Store.GetSystem(Own)->IdleBy == 0 && T.Store.GroupBoards()[0].OfferedPlayer.Id == 0);
 	TestEqual("Their posts are gone", static_cast<int32>(T.Store.Messages(Blake, General).size()), 0);
 	TestEqual("And their mail", static_cast<int32>(T.Store.Mail(Blake).size()), 0);
 	TestFalse("Only once", T.Store.ForgetPlayer(Alex));
@@ -749,6 +753,15 @@ bool FBbsEditorTest::RunTest(const FString&)
 	S.Paste("a\r\nb\tc\x01\xE2\x80\xAE.");
 	TestEqual("Control characters are left out", Text(), FString(TEXT("a\nb    c.")));
 	Clear();
+	S.Paste("\x1b[0mpart of a picture", true);
+	TestTrue("A picture without its end is no use", Shows(S, "too large to paste") && Text().IsEmpty());
+	S.Paste("short", true);
+	TestTrue("A text without its end says so", Shows(S, "part of it") && Text() == TEXT("short"));
+	S.Key(bbs::key::Escape);
+	S.Paste(" again");
+	S.Key(bbs::key::Escape);
+	TestTrue("Esc asks again after pasting", Shows(S, "throw this away") && Text() == TEXT("short again"));
+	Clear();
 	S.Paste(std::string(1500, 'x'));
 	TestTrue("Too long is cut, and says so", Text().Len() == 1000 && (S.Paste("y"), Shows(S, "part of it")));
 	Type(S, "z");
@@ -1260,7 +1273,8 @@ bool FBbsMoveTest::RunTest(const FString&)
 	Type(*Wolf, "\n\nCasey\n");
 	TestTrue("Only to a leader", Shows(*Wolf, "doesn't lead a group"));
 	for (int32 i = 0; i < 10; ++i) { Wolf->Key(bbs::key::Back); }
-	Type(*Wolf, "Blake\n");
+	Wolf->Paste("Blake");
+	Type(*Wolf, "\n");
 	TestTrue("Offered", Shows(*Wolf, "Offered.") && Shows(*Wolf, "Take back the offer") && T.Store.GetSystem(Wolves)->GroupKey == "w");
 	From(*Fox, "");
 	TestTrue("They are told", Shows(*Fox, "1 new"));
@@ -1272,7 +1286,16 @@ bool FBbsMoveTest::RunTest(const FString&)
 	Down(*Fox, 2);
 	Type(*Fox, "d");
 	TestTrue("Declined", Shows(*Fox, "Declined") && T.Store.GroupBoards()[0].OfferedTo.empty());
-	// Taken back while the other looks at it.
+	// Taken back while the other looks at it, and offered to somebody else.
+	T.Store.OfferSystem(Wolves, "f", Blake.Id);
+	From(*Fox, "r");
+	Down(*Fox, 6);
+	Type(*Fox, "\n");
+	Down(*Fox, 2);
+	T.Store.OfferSystem(Wolves, "bears", Casey.Id);
+	Type(*Fox, "d");
+	TestTrue("Not theirs to decline", Shows(*Fox, "That has changed") && T.Store.GroupBoards()[0].OfferedTo == "bears");
+	// Or only taken back.
 	T.Store.OfferSystem(Wolves, "f", Blake.Id);
 	From(*Fox, "r");
 	Down(*Fox, 6);
@@ -1403,6 +1426,15 @@ bool FBbsBackupTest::RunTest(const FString&)
 	TestTrue("The oldest go", Daily.Num() <= 2 && !Daily.Contains(TEXT("board-20200101-000000-daily.sqlite")) && Files.FileExists(*(Backups / TEXT("board-20200101-000000-upgrade.sqlite"))));
 	TestTrue("Not what isn't ours", Files.FileExists(*(Backups / TEXT("board-2-20200101-000000-daily.sqlite"))) && Files.FileExists(*(Backups / TEXT("board-my-own-daily.sqlite"))));
 
+	// The one that is being restored stays, though it is the oldest.
+	const FString Oldest = Daily[0];
+	for (const TCHAR* Other : {TEXT("board-20300101-000000-daily.sqlite"), TEXT("board-20300102-000000-daily.sqlite")})
+	{
+		Files.Copy(*(Backups / Other), *(Backups / Name));
+	}
+	BbsBackup::Make(T.Store, T.Path, TEXT("daily"), 2, Oldest);
+	TestTrue("Spared", BbsBackup::List(T.Path, TEXT("daily")).Contains(Oldest) && BbsBackup::List(T.Path, TEXT("daily")).Num() == 3);
+
 	// Back to the first, which is now only here under its old name.
 	T.Store.Close();
 	FString Error;
@@ -1411,6 +1443,7 @@ bool FBbsBackupTest::RunTest(const FString&)
 	TestFalse("Not a damaged one", BbsBackup::Restore(T.Path, TEXT("board-20200103-000000-daily.sqlite"), Error));
 	TestTrue("Which changes nothing", T.Open() && T.Store.Messages(Alex, General).size() == 2);
 	T.Store.Close();
+	TestTrue("A closed one is kept as it is", BbsBackup::KeepUnopened(T.Path, FString()) && BbsBackup::List(T.Path, TEXT("unopened")).Num() == 1);
 	TestTrue("Restored", BbsBackup::Restore(T.Path, TEXT("board-20200101-000000-upgrade.sqlite"), Error));
 	TestTrue("As it was", T.Open() && T.Store.Messages(Alex, General).size() == 1 && T.Store.Messages(Alex, General)[0].Subject == "Before");
 	TestTrue("All of it", T.Store.Read(Alex, T.Store.Messages(Alex, General)[0].Id)->Body == "Text with an \xC3\xA9");

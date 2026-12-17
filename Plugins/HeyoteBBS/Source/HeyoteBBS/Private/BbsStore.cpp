@@ -277,6 +277,10 @@ bool FBbsStore::ForgetPlayer(int64 PlayerId)
 	bOk = bOk && Run(TEXT("DELETE FROM mail WHERE from_id = ? OR to_id = ?"), PlayerId, PlayerId);
 	bOk = bOk && Run(TEXT("DELETE FROM blocks WHERE player_id = ? OR other_id = ?"), PlayerId, PlayerId);
 	bOk = bOk && Run(TEXT("DELETE FROM rights WHERE player_id = ?"), PlayerId);
+	bOk = bOk && Run(TEXT("UPDATE systems SET idle = '', idle_by = 0 WHERE idle_by = ?"), PlayerId);
+	bOk = bOk && Run(TEXT("UPDATE systems SET leader_id = 0 WHERE leader_id = ?"), PlayerId);
+	bOk = bOk && Run(TEXT("UPDATE systems SET offered_player = 0 WHERE offered_player = ?"), PlayerId);
+	++SystemsVersion;
 	bOk = bOk && Run(TEXT("DELETE FROM reports WHERE author_id = ?"), PlayerId);
 	bOk = bOk && Run(TEXT("DELETE FROM reported_by WHERE player_id = ? OR report_id NOT IN (SELECT id FROM reports)"), PlayerId);
 	// A ban or mute stays until it ends, or being forgotten would be a way around it.
@@ -550,7 +554,11 @@ int FBbsStore::RecentPosts(int64_t UserId, const std::string& GroupKey)
 bool FBbsStore::DropOne(const TCHAR* Boards, int64 Id, int64 SystemId, int64 NewId, const FString& Poster, bool& bOutDropped)
 {
 	bOutDropped = false;
-	const auto Dropped = [&bOutDropped](const FSQLitePreparedStatement&) { bOutDropped = true; };
+	int64 DroppedId = 0;
+	const auto Dropped = [&](const FSQLitePreparedStatement& Row) {
+		bOutDropped = true;
+		DroppedId = GetInt(Row, 0);
+	};
 	// The group that hosts the boards is exempt, unless visitors have less than their share.
 	FString Host;
 	Query(TEXT("SELECT 'group:' || IFNULL(group_key, '') FROM systems WHERE id = ?"), [&Host](const FSQLitePreparedStatement& Row) { Row.GetColumnValueByIndex(0, Host); }, SystemId);
@@ -575,7 +583,7 @@ bool FBbsStore::DropOne(const TCHAR* Boards, int64 Id, int64 SystemId, int64 New
 		bOk = Query(*FString::Printf(TEXT("DELETE FROM messages WHERE id = (SELECT id FROM messages WHERE board_id IN (%s) AND id <> ? ORDER BY pinned, id LIMIT 1) RETURNING id"), Boards),
 					Dropped, Id, NewId);
 	}
-	return bOk;
+	return bOk && (!bOutDropped || Run(TEXT("DELETE FROM message_reads WHERE message_id = ?"), DroppedId));
 }
 
 bool FBbsStore::DropOldMessages(int64 InBoardId, int64 NewId, const FString& Poster)
@@ -612,7 +620,7 @@ bool FBbsStore::DropOldMessages(int64 InBoardId, int64 NewId, const FString& Pos
 			return false;
 		}
 	}
-	return Run(TEXT("DELETE FROM message_reads WHERE message_id NOT IN (SELECT id FROM messages)"));
+	return true;
 }
 
 bool FBbsStore::Post(int64_t UserId, int64_t InBoardId, const std::string& Subject, const std::string& Body, const std::string& GroupKey)
@@ -907,13 +915,15 @@ void FBbsStore::NoteLeader(int64 SystemId)
 	Run(TEXT("UPDATE systems SET leader_id = IFNULL((SELECT id FROM players p WHERE p.group_key = systems.group_key AND p.leads = 1 ORDER BY p.last_seen DESC, p.id DESC LIMIT 1), 0) WHERE id = ?"), SystemId);
 }
 
-std::vector<bbs::GroupBoard> FBbsStore::GroupBoards()
+std::vector<bbs::GroupBoard> FBbsStore::GroupBoards(bool bCounts)
 {
+	const TCHAR* Counts = bCounts ? TEXT("(SELECT COUNT(*) FROM boards b WHERE b.system_id = s.id AND b.position >= 0), "
+										 "(SELECT COUNT(*) FROM messages m JOIN boards b ON b.id = m.board_id WHERE b.system_id = s.id) ")
+								  : TEXT("0, 0 ");
 	std::vector<bbs::GroupBoard> Out;
-	Query(TEXT("SELECT s.id, s.name, IFNULL(s.group_key, s.closed_key), s.visitors, s.color, s.color2, s.idle, s.idle_by, s.closed_at, s.offered_to, s.offered_player, IFNULL(o.name, ''), "
-			   "IFNULL(l.id, 0), IFNULL(l.name, ''), IFNULL(l.last_seen, 0), (SELECT COUNT(*) FROM boards b WHERE b.system_id = s.id AND b.position >= 0), "
-			   "(SELECT COUNT(*) FROM messages m JOIN boards b ON b.id = m.board_id WHERE b.system_id = s.id) "
-			   "FROM systems s LEFT JOIN players l ON l.id = s.leader_id LEFT JOIN players o ON o.id = s.offered_player WHERE s.id <> 1 ORDER BY s.id"),
+	Query(*(FString(TEXT("SELECT s.id, s.name, IFNULL(s.group_key, s.closed_key), s.visitors, s.color, s.color2, s.idle, s.idle_by, s.closed_at, s.offered_to, s.offered_player, IFNULL(o.name, ''), "
+			   "IFNULL(l.id, 0), IFNULL(l.name, ''), IFNULL(l.last_seen, 0), ")) + Counts +
+			TEXT("FROM systems s LEFT JOIN players l ON l.id = s.leader_id LEFT JOIN players o ON o.id = s.offered_player WHERE s.id <> 1 ORDER BY s.id")),
 		  [&Out](const FSQLitePreparedStatement& Row) {
 			  bbs::GroupBoard B;
 			  B.Info = GetSystemRow(Row);

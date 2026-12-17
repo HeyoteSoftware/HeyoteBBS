@@ -381,6 +381,12 @@ void Session::Refresh()
 	}
 }
 
+// Whether it is one line to type in, which KeyField does.
+bool Session::IsField(View V)
+{
+	return V == View::To || V == View::Subject || V == View::SystemName || V == View::BoardName || V == View::FindPlayer || V == View::OfferTo || V == View::ServerBoard;
+}
+
 void Session::Key(char32_t K)
 {
 	if (Closed_)
@@ -421,7 +427,11 @@ void Session::Key(char32_t K)
 	const bool bWasArmed = DeleteArmed_;
 	const bool bReportWasArmed = ReportArmed_;
 	const bool bActionWasArmed = ActionArmed_;
-	switch (View_)
+	if (IsField(View_))
+	{
+		KeyField(K);
+	}
+	else switch (View_)
 	{
 	case View::Main: KeyMain(K); break;
 	case View::Boards: KeyBoards(K); break;
@@ -445,14 +455,8 @@ void Session::Key(char32_t K)
 	case View::Move: KeyMove(K); break;
 	case View::GroupBoards: KeyGroupBoards(K); break;
 	case View::MemberRights: KeyMemberRights(K); break;
-	case View::To:
-	case View::Subject:
-	case View::SystemName:
-	case View::BoardName:
-	case View::FindPlayer:
-	case View::OfferTo:
-	case View::ServerBoard: KeyField(K); break;
 	case View::Body: KeyBody(K); break;
+	default: break;
 	}
 	if (bWasArmed && Prefix_ == 0)
 	{
@@ -587,7 +591,7 @@ std::vector<Session::MenuItem> Session::Menu()
 	if (Host_.GroupSystems && Device_.HasNetwork)
 	{
 		Items.push_back({U'n', "Network", 0});
-		const std::vector<MoveItem> Waiting = Moves();
+		const std::vector<MoveItem> Waiting = Moves(false);
 		const auto Count = [&Waiting](MoveItem::What Kind) { return static_cast<int>(std::count_if(Waiting.begin(), Waiting.end(), [Kind](const MoveItem& M) { return M.Kind == Kind; })); };
 		const int New = Count(MoveItem::What::TakeOver) + Count(MoveItem::What::Bring);
 		if (New > 0 || (Host_.UserGroup.Leader && !Host_.UserGroup.Key.empty()) || (OwnRights() & (right::Boards | right::Settings | right::Members)) != 0)
@@ -1379,7 +1383,7 @@ size_t Session::LineAt(const std::vector<Line>& Lines, size_t Cursor)
 	return Found;
 }
 
-void Session::Paste(const std::string& Utf8)
+void Session::Paste(const std::string& Utf8, bool Cut)
 {
 	if (Closed_)
 	{
@@ -1387,7 +1391,9 @@ void Session::Paste(const std::string& Utf8)
 	}
 	const std::u32string From = Decode(Utf8);
 	Status_.clear();
-	if (View_ == View::To || View_ == View::Subject || View_ == View::SystemName || View_ == View::BoardName)
+	// A second press only counts right after the first.
+	DeleteArmed_ = ReportArmed_ = ActionArmed_ = false;
+	if (IsField(View_))
 	{
 		// The first line that has anything.
 		const std::u32string Text = ReadCodes(ImportText(From), false).Text;
@@ -1414,6 +1420,10 @@ void Session::Paste(const std::string& Utf8)
 		{
 			Say("There is no text to paste.", true);
 		}
+		else if (bPicture && Cut)
+		{
+			Say("That picture is too large to paste.", true);
+		}
 		else if (bPicture && Text.size() > Room)
 		{
 			// Part of a picture is no use.
@@ -1421,7 +1431,7 @@ void Session::Paste(const std::string& Utf8)
 		}
 		else
 		{
-			const bool bCut = Text.size() > Room;
+			const bool bCut = Cut || Text.size() > Room;
 			Text.resize(std::min(Text.size(), Room));
 			Remember(0);
 			if (ShiftBlock_ && HasBlock())
@@ -3012,7 +3022,7 @@ std::string Session::SizeOf(const GroupBoard& B)
 	return std::to_string(B.Boards) + (B.Boards == 1 ? " board, " : " boards, ") + std::to_string(B.Messages) + (B.Messages == 1 ? " message" : " messages");
 }
 
-std::vector<Session::MoveItem> Session::Moves()
+std::vector<Session::MoveItem> Session::Moves(bool Counts)
 {
 	using What = MoveItem::What;
 	std::vector<MoveItem> Own;
@@ -3022,7 +3032,7 @@ std::vector<Session::MoveItem> Session::Moves()
 	{
 		return Own;
 	}
-	for (const GroupBoard& B : Store_.GroupBoards())
+	for (const GroupBoard& B : Store_.GroupBoards(Counts))
 	{
 		const bool bOpen = B.ClosedAt == 0;
 		const bool bOwn = B.Info.GroupKey == Mine.Key;
@@ -3070,13 +3080,17 @@ std::string Session::FitRefusal(int64_t SystemId, const std::string& GroupKey)
 	return bHasOne && Boards > Host_.MaxGroupBoards ? "Too many boards for one group. Delete some first." : std::string();
 }
 
+bool Session::IsCurrent(const MoveItem& Item)
+{
+	const std::vector<MoveItem> Now = Moves(false);
+	return std::any_of(Now.begin(), Now.end(), [&Item](const MoveItem& M) { return M.Kind == Item.Kind && M.Board.Info.Id == Item.Board.Info.Id; });
+}
+
 void Session::DoMove(const MoveItem& Item)
 {
 	using What = MoveItem::What;
-	// As things are now, not when the list was made.
-	const std::vector<MoveItem> Now = Moves();
 	const int64_t Id = Item.Board.Info.Id;
-	if (std::none_of(Now.begin(), Now.end(), [&Item, Id](const MoveItem& M) { return M.Kind == Item.Kind && M.Board.Info.Id == Id; }))
+	if (!IsCurrent(Item))
 	{
 		Open(View_);
 		Say("That has changed. Look again.", true);
@@ -3123,6 +3137,12 @@ void Session::Decline(const MoveItem& Item)
 {
 	if (Item.Kind != MoveItem::What::TakeOver)
 	{
+		return;
+	}
+	if (!IsCurrent(Item))
+	{
+		Open(View_);
+		Say("That has changed. Look again.", true);
 		return;
 	}
 	Store_.OfferSystem(Item.Board.Info.Id, std::string(), 0);
@@ -3251,7 +3271,7 @@ void Session::DrawMoves(int Y, int FirstRowIndex)
 		using What = MoveItem::What;
 		const MoveItem& Item = Moves_[i];
 		const bool bSelected = Selected_ == FirstRowIndex + static_cast<int>(i);
-		const std::string Text = Item.Kind == What::TakeBack ? "to " + NameAndNumber(Item.Board.OfferedPlayer.Name, Item.Board.OfferedPlayer.Id)
+		const std::string Text = Item.Kind == What::TakeBack && Item.Board.OfferedPlayer.Id != 0 ? "to " + NameAndNumber(Item.Board.OfferedPlayer.Name, Item.Board.OfferedPlayer.Id)
 			: Item.Kind == What::Offer || Item.Kind == What::Close ? SizeOf(Item.Board) : Item.Board.Info.Name + ", " + SizeOf(Item.Board);
 		DrawRow(Y, bSelected, Names[static_cast<int>(Item.Kind)], Text, kBright);
 		if (bSelected)

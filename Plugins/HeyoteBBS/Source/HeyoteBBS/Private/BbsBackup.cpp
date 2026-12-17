@@ -57,12 +57,58 @@ bool BbsBackup::IsDue(const FString& Database)
 	return !Last || (FDateTime::UtcNow() - *Last).GetDuration() >= FTimespan::FromDays(1);
 }
 
-FString BbsBackup::Make(FBbsStore& Store, const FString& Database, const FString& Kind, int32 Keep)
+/** What SQLite can keep beside a database. */
+static const TCHAR* Besides[] = {TEXT("-journal"), TEXT("-wal"), TEXT("-shm")};
+
+static FString NewName(const FString& Database, const FString& Kind)
+{
+	return FPaths::GetBaseFilename(Database) + TEXT("-") + FDateTime::UtcNow().ToString(TimeFormat) + TEXT("-") + Kind + TEXT(".sqlite");
+}
+
+static void DeleteOldest(const FString& Database, const FString& Kind, int32 Keep, const FString& Spare)
+{
+	TArray<FString> Names = BbsBackup::List(Database, Kind);
+	Names.Remove(Spare);
+	for (int32 i = 0; i < Names.Num() - FMath::Max(1, Keep); ++i)
+	{
+		const FString File = FolderOf(Database) / Names[i];
+		IFileManager::Get().Delete(*File);
+		for (const TCHAR* End : Besides)
+		{
+			IFileManager::Get().Delete(*(File + End), false, true, true);
+		}
+	}
+}
+
+bool BbsBackup::KeepUnopened(const FString& Database, const FString& Spare)
+{
+	IFileManager& Files = IFileManager::Get();
+	if (!Files.FileExists(*Database))
+	{
+		return true;
+	}
+	const FString Kind = TEXT("unopened");
+	const FString File = FolderOf(Database) / NewName(Database, Kind);
+	Files.MakeDirectory(*FolderOf(Database), true);
+	bool bOk = Files.Copy(*File, *Database) == COPY_OK;
+	// The last changes can still be in these.
+	for (const TCHAR* End : Besides)
+	{
+		bOk = bOk && (!Files.FileExists(*(Database + End)) || Files.Copy(*(File + End), *(Database + End)) == COPY_OK);
+	}
+	if (bOk)
+	{
+		DeleteOldest(Database, Kind, 3, Spare);
+	}
+	return bOk;
+}
+
+FString BbsBackup::Make(FBbsStore& Store, const FString& Database, const FString& Kind, int32 Keep, const FString& Spare)
 {
 	IFileManager& Files = IFileManager::Get();
 	const double Start = FPlatformTime::Seconds();
 	const FString Folder = FolderOf(Database);
-	const FString Name = FPaths::GetBaseFilename(Database) + TEXT("-") + FDateTime::UtcNow().ToString(TimeFormat) + TEXT("-") + Kind + TEXT(".sqlite");
+	const FString Name = NewName(Database, Kind);
 	// Under another name until it is complete, so that half of one never counts.
 	const FString Part = Folder / FPaths::GetBaseFilename(Database) + TEXT(".part");
 	Files.MakeDirectory(*Folder, true);
@@ -73,11 +119,7 @@ FString BbsBackup::Make(FBbsStore& Store, const FString& Database, const FString
 		UE_LOG(LogHeyoteBBS, Error, TEXT("Unable to make the backup %s"), *(Folder / Name));
 		return FString();
 	}
-	TArray<FString> Names = List(Database, Kind);
-	for (int32 i = 0; i < Names.Num() - FMath::Max(1, Keep); ++i)
-	{
-		Files.Delete(*(Folder / Names[i]));
-	}
+	DeleteOldest(Database, Kind, Keep, Spare);
 	UE_LOG(LogHeyoteBBS, Display, TEXT("Backed up to %s in %.0f ms"), *(Folder / Name), (FPlatformTime::Seconds() - Start) * 1000.0);
 	return Name;
 }
@@ -95,6 +137,16 @@ bool BbsBackup::Restore(const FString& Database, const FString& Name, FString& O
 	{
 		OutError = TEXT("Unable to copy it.");
 		return false;
+	}
+	for (const TCHAR* End : Besides)
+	{
+		Files.Delete(*(Part + End), false, true, true);
+		const FString Beside = FolderOf(Database) / Name + End;
+		if (Files.FileExists(*Beside) && Files.Copy(*(Part + End), *Beside) != COPY_OK)
+		{
+			OutError = TEXT("Unable to copy it.");
+			return false;
+		}
 	}
 	// Check it before it replaces anything.
 	FString Result;
@@ -119,7 +171,7 @@ bool BbsBackup::Restore(const FString& Database, const FString& Name, FString& O
 		return false;
 	}
 	// What SQLite keeps beside a database belongs to the old one.
-	for (const TCHAR* End : {TEXT("-journal"), TEXT("-wal"), TEXT("-shm")})
+	for (const TCHAR* End : Besides)
 	{
 		Files.Delete(*(Database + End), false, true, true);
 	}

@@ -98,7 +98,7 @@ void UBbsSubsystem::DoDailyWork()
 	const int32 Keep = GetDefault<UBbsSettings>()->BackupsToKeep;
 	if (Store && Keep > 0 && BbsBackup::IsDue(GetDatabasePath()))
 	{
-		BbsBackup::Make(*Store, GetDatabasePath(), TEXT("daily"), Keep);
+		BbsBackup::Make(*Store, GetDatabasePath(), TEXT("daily"), Keep, Restoring);
 	}
 	if (Store)
 	{
@@ -122,8 +122,11 @@ bool UBbsSubsystem::RestoreBackup(const FString& Name, FString& OutError)
 		OutError = Names.IsEmpty() ? FString(TEXT("There are no backups.")) : TEXT("Type Bbs.Restore and one of these: ") + FString::Join(Names, TEXT(", "));
 		return false;
 	}
-	// The board may be closed because the database is damaged. Then there is nothing to back up.
-	if (Store && BbsBackup::Make(*Store, Path, TEXT("restore"), 3).IsEmpty())
+	TGuardValue<FString> Guard(Restoring, Name);
+	// Perhaps nobody has opened it yet, or it only failed for a while.
+	bOpenFailed = false;
+	GetStore();
+	if (Store ? BbsBackup::Make(*Store, Path, TEXT("restore"), 3, Name).IsEmpty() : !BbsBackup::KeepUnopened(Path, Name))
 	{
 		OutError = TEXT("Unable to back up what is there now, so nothing was changed.");
 		return false;
