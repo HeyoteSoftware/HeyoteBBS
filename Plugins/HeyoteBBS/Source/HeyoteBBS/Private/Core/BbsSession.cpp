@@ -242,6 +242,7 @@ Session::Session(Store& InStore, Host InHost, User InUser, Device InDevice)
 		}
 	}
 	Connect(System_);
+	Zone_ = Store_.TimeZone(User_.Id);
 	if (Host_.Languages)
 	{
 		const std::string Own = Store_.Language(User_.Id);
@@ -249,9 +250,15 @@ Session::Session(Store& InStore, Host InHost, User InUser, Device InDevice)
 		const auto Found = std::find_if(Host_.Languages->begin(), Host_.Languages->end(), [&Code](const Language& L) { return L.Code == Code; });
 		Language_ = Found == Host_.Languages->end() ? nullptr : &*Found;
 	}
-	if (!ShowUnseen())
+	if (Host_.AskZone && !Store_.ZoneAsked(User_.Id))
 	{
-		ShowNewsFirst();
+		NameText_.clear();
+		ZoneFirst_ = true;
+		View_ = View::Zone;
+	}
+	else
+	{
+		ShowFirst();
 	}
 	Draw();
 }
@@ -279,6 +286,42 @@ std::string Session::T(const std::string& Text) const
 std::string Session::F(const std::string& Text, const std::vector<std::string>& Values) const
 {
 	return FillIn(T(Text), Values);
+}
+
+std::string Session::When(int64_t Time) const
+{
+	return Host_.FormatTime(Time + Zone_ * 60);
+}
+
+void Session::ShowFirst()
+{
+	if (!ShowUnseen())
+	{
+		ShowNewsFirst();
+	}
+}
+
+void Session::ZoneEntered(const std::string& Text)
+{
+	const auto Minutes = ReadZone(Text);
+	if (!Minutes)
+	{
+		Say(T("That isn't a time zone."), true);
+		return;
+	}
+	Zone_ = *Minutes;
+	Store_.SetTimeZone(User_.Id, Zone_);
+	if (ZoneFirst_)
+	{
+		ZoneFirst_ = false;
+		Open(View::Main);
+		ShowFirst();
+	}
+	else
+	{
+		Open(View::Calendar);
+	}
+	Say(F("Times are in {0} now.", {ZoneName(Zone_)}));
 }
 
 bool Session::ShowUnseen()
@@ -464,7 +507,7 @@ bool Session::IsField(View V)
 {
 	return V == View::To || V == View::Subject || V == View::SystemName || V == View::BoardName || V == View::FindPlayer || V == View::OfferTo || V == View::ServerBoard ||
 		   V == View::OfferItem || V == View::OfferPrice || V == View::FindOffer || V == View::PollQuestion || V == View::PollChoice || V == View::EventTitle ||
-		   V == View::EventWhen || V == View::EventPlace || V == View::Find;
+		   V == View::EventWhen || V == View::EventPlace || V == View::Find || V == View::Zone;
 }
 
 void Session::Key(char32_t K)
@@ -1116,7 +1159,7 @@ void Session::KeyAnnounce(char32_t K)
 void Session::DrawAnnounce()
 {
 	Screen_.Put(1, 1, AnnounceFirst_ ? Banner_ : T("Announcements"), AnnounceFirst_ ? Attr(color::LightGreen) : kLabel);
-	Screen_.Put(1, 2, F("To all players, {0}", {Host_.FormatTime(Announcement_.PostedAt)}), kNew);
+	Screen_.Put(1, 2, F("To all players, {0}", {When(Announcement_.PostedAt)}), kNew);
 	DrawMessage(Decode(Announcement_.Text));
 	Help_ = AnnounceFirst_ ? T("Enter:Go on") : T("Q:Back");
 }
@@ -1203,7 +1246,7 @@ void Session::DrawAnnouncements()
 			Screen_.Fill(Y, kSelected);
 		}
 		const std::u32string Text = ReadCodes(Decode(A.Text), false).Text;
-		Screen_.Put(1, Y, Host_.FormatTime(A.PostedAt), bSelected ? kSelected : kDim, bWide ? 16 : 10);
+		Screen_.Put(1, Y, When(A.PostedAt), bSelected ? kSelected : kDim, bWide ? 16 : 10);
 		// Who wrote it is only for the staff.
 		const int X = bStaff && bWide ? 36 : bWide ? 19 : 12;
 		if (X == 36)
@@ -1314,7 +1357,7 @@ void Session::DrawFound()
 		const auto B = std::find_if(Boards_.begin(), Boards_.end(), [&Item](const Board& Each) { return Each.Id == Item.BoardId; });
 		if (PlaceX < W)
 		{
-			Screen_.Put(PlaceX, Y, bMail || B == Boards_.end() ? Host_.FormatTime(Item.PostedAt) : B->Name, bSelected ? kSelected : kDim, 16);
+			Screen_.Put(PlaceX, Y, bMail || B == Boards_.end() ? When(Item.PostedAt) : B->Name, bSelected ? kSelected : kDim, 16);
 		}
 	}
 	Help_ = F("{0}F:Find something else  Q:Back", {std::string(Count > 0 ? T("Enter:Read  ") : "")});
@@ -2081,7 +2124,7 @@ void Session::DrawPoll()
 	}
 	++Y;
 	Screen_.Put(2, Y, Total == 1 ? T("1 player has voted.") : F("{0} players have voted.", {std::to_string(Total)}), kNormal);
-	Screen_.Put(2, Y + 1, Poll_->Ended ? F("It ended {0}.", {Host_.FormatTime(Poll_->EndsAt)}) : F("It ends {0}.", {Host_.FormatTime(Poll_->EndsAt)}), kDim);
+	Screen_.Put(2, Y + 1, Poll_->Ended ? F("It ended {0}.", {When(Poll_->EndsAt)}) : F("It ends {0}.", {When(Poll_->EndsAt)}), kDim);
 	if (Status_.empty() && !bShow)
 	{
 		Say(T("Press a number to vote, and see the results."));
@@ -2149,6 +2192,10 @@ void Session::KeyCalendar(char32_t K)
 			View_ = View::EventTitle;
 		}
 		break;
+	case U'z':
+		NameText_.clear();
+		View_ = View::Zone;
+		break;
 	case key::Escape:
 	case U'q': Open(View::Main); break;
 	default: break;
@@ -2173,7 +2220,9 @@ void Session::EventEntered(const std::string& Text)
 	const int64_t Now = Host_.Now();
 	if (View_ == View::EventWhen)
 	{
-		const auto When = ReadTime(Text, Now);
+		// They type it as their own clock has it.
+		const auto Typed = ReadTime(Text, Now + Zone_ * 60);
+		const auto When = Typed ? std::optional<int64_t>(*Typed - Zone_ * 60) : Typed;
 		if (!When || *When <= Now || *When > Now + 366 * 86400)
 		{
 			Say(!When ? T("That isn't a time. Type it like the ones below.") : *When <= Now ? T("That has passed already.") : T("That is more than a year away."), true);
@@ -2291,12 +2340,13 @@ void Session::DrawCalendar()
 		Screen_.Put(2, Y, bOn ? T("now") : F("in {0}", {HowLong(E.StartsAt - Now)}), Color(bOn || E.StartsAt - Now <= kEventSoon ? kNew : kLabel), 12);
 		if (bWide)
 		{
-			Screen_.Put(15, Y, Host_.FormatTime(E.StartsAt), Color(kDim), 17);
+			Screen_.Put(15, Y, When(E.StartsAt), Color(kDim), 17);
 			Screen_.Put(HostX, Y, E.SystemId == kMainSystem ? Host_.SystemName : E.SystemName, Color(kLabel), 16);
 		}
 		Screen_.Put(TitleX, Y, E.Title, Color(kBright), HostX - TitleX - 1);
 	}
-	Help_ = F("{0}{1}Q:Back", {std::string(Count > 0 ? T("Enter:Open  ") : ""), (CalendarToAdd() != 0 ? T("A:Add an event  ") : "")});
+	Help_ = bWide ? F("{0}{1}Z:Time zone  Q:Back", {std::string(Count > 0 ? T("Enter:Open  ") : ""), (CalendarToAdd() != 0 ? T("A:Add an event  ") : "")})
+				  : F("{0}{1}Z:Zone Q:Back", {std::string(Count > 0 ? "Enter " : ""), (CalendarToAdd() != 0 ? T("A:Add ") : "")});
 }
 
 void Session::DrawOneEvent()
@@ -2316,7 +2366,7 @@ void Session::DrawOneEvent()
 		}
 	};
 	Write(Event_.Title, kBright);
-	Write(F("{0} UTC, {1}", {Host_.FormatTime(Event_.StartsAt), (Left > 0 ? F("in {0}", {HowLong(Left)}) : T("now"))}), kNew);
+	Write(When(Event_.StartsAt) + " " + ZoneName(Zone_) + ", " + (Left > 0 ? F("in {0}", {HowLong(Left)}) : T("now")), kNew);
 	if (!Event_.Place.empty())
 	{
 		Write(Event_.Place, kNormal);
@@ -2554,7 +2604,7 @@ void Session::DrawOneOffer()
 	Row(Offer_.Wanted ? T("Wanted") : T("Selling"), Offer_.Item, kBright);
 	Row(Offer_.Wanted ? T("Gives") : T("Asks"), Offer_.Price.empty() ? T("Make an offer") : Offer_.Price, kNormal);
 	Row(T("Player"), NameAndNumber(Offer_.By.Name, Offer_.By.Id), kNormal);
-	Row(T("Until"), Host_.FormatTime(Offer_.EndsAt), kNormal);
+	Row(T("Until"), When(Offer_.EndsAt), kNormal);
 	Help_ = bMine ? T("D:Take it down  Q:Back") : F("{0}{1}!:Report  Q:Back", {std::string(Device_.HasMail ? T("A:Answer by mail  ") : ""), (IsStaff() ? T("D:Delete  ") : "")});
 	if (Screen_.Columns() < 60 && !bMine)
 	{
@@ -2611,11 +2661,21 @@ void Session::KeyField(char32_t K)
 	const bool bPoll = View_ == View::PollQuestion || View_ == View::PollChoice;
 	const bool bEvent = View_ == View::EventTitle || View_ == View::EventWhen || View_ == View::EventPlace;
 	const bool bSearch = View_ == View::Find;
-	std::u32string& Field = bName || bFind || bTrade || bPoll || bEvent || bSearch ? NameText_ : bTo ? ToText_ : SubjectText_;
+	const bool bZone = View_ == View::Zone;
+	std::u32string& Field = bName || bFind || bTrade || bPoll || bEvent || bSearch || bZone ? NameText_ : bTo ? ToText_ : SubjectText_;
 	const int Max = bName ? 24 : bTo || bFind || bSearch ? 40 : View_ == View::PollChoice ? kMaxChoice : View_ == View::PollQuestion ? Host_.MaxSubject - 6 : Host_.MaxSubject;
-	if (K == key::Escape)
+	if (K == key::Escape && bZone && ZoneFirst_)
 	{
-		Open(bSearch ? FindBack_ : bEvent ? View::Calendar : bPoll ? View::Messages : bTrade ? View::Trade : bOffer ? (GiveId_ != 0 ? View::GroupBoards : View::Move) : bFind ? View::Players : View_ == View::ServerBoard ? View::ServerBoards : bName ? View::Manage : WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
+		// They would rather not say, and aren't asked again.
+		ZoneFirst_ = false;
+		Store_.SetZoneAsked(User_.Id);
+		Open(View::Main);
+		ShowFirst();
+		Say(T("Times stay in UTC. Z in the calendar changes it."));
+	}
+	else if (K == key::Escape)
+	{
+		Open(bSearch ? FindBack_ : bEvent || bZone ? View::Calendar : bPoll ? View::Messages : bTrade ? View::Trade : bOffer ? (GiveId_ != 0 ? View::GroupBoards : View::Move) : bFind ? View::Players : View_ == View::ServerBoard ? View::ServerBoards : bName ? View::Manage : WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
 		Say(T("Cancelled."));
 	}
 	else if (K == key::Back)
@@ -2636,6 +2696,11 @@ void Session::KeyField(char32_t K)
 		if (bSearch)
 		{
 			FindEntered(Text);
+			return;
+		}
+		if (bZone)
+		{
+			ZoneEntered(Text);
 			return;
 		}
 		if (bOffer)
@@ -3335,6 +3400,7 @@ void Session::Draw()
 	case View::EventWhen:
 	case View::EventPlace:
 	case View::Find:
+	case View::Zone:
 	case View::ServerBoard: DrawField(); break;
 	case View::Body: DrawBody(); break;
 	}
@@ -3614,7 +3680,7 @@ void Session::DrawMessages()
 		Screen_.Put(SubjectX, Y, (bAnswer ? "  " : Answers > 0 ? "(+" + std::to_string(Answers) + ") " : "") + Item.Subject, bSelected ? kSelected : Item.Unread ? kBright : kNormal, DateX - SubjectX - 1);
 		if (DateX < W)
 		{
-			Screen_.Put(DateX, Y, Host_.FormatTime(Item.PostedAt), bSelected ? kSelected : kDim, 16);
+			Screen_.Put(DateX, Y, When(Item.PostedAt), bSelected ? kSelected : kDim, 16);
 		}
 	}
 	const std::string Write = bMail ? T("W:Write") : !CanPost(Boards_[static_cast<size_t>(BoardIndex_)]) ? "" : W >= 60 ? T("P:Post a new message") : T("P:Post");
@@ -3631,9 +3697,9 @@ void Session::DrawRead()
 	const int W = Screen_.Columns();
 	int X = Screen_.Put(1, 1, T("From "), kDim);
 	X = Screen_.Put(X, 1, NameAndNumber(Current_.Author, Current_.AuthorId), kLabel, W - 20);
-	const std::string When = Host_.FormatTime(Current_.PostedAt);
-	const int WhenX = W - 1 - static_cast<int>(Decode(When).size());
-	Screen_.Put(WhenX > X ? WhenX : X + 1, 1, When, kDim);
+	const std::string Posted = When(Current_.PostedAt);
+	const int WhenX = W - 1 - static_cast<int>(Decode(Posted).size());
+	Screen_.Put(WhenX > X ? WhenX : X + 1, 1, Posted, kDim);
 	Screen_.Put(1, 2, Current_.Subject, kBright);
 
 	if (Poll_)
@@ -3680,7 +3746,16 @@ void Session::DrawField()
 	const bool bPoll = View_ == View::PollQuestion || View_ == View::PollChoice;
 	const bool bEvent = View_ == View::EventTitle || View_ == View::EventWhen || View_ == View::EventPlace;
 	const bool bSearch = View_ == View::Find;
-	if (bSearch)
+	const bool bZone = View_ == View::Zone;
+	if (bZone)
+	{
+		Screen_.Put(1, 1, F("Time zone: {0}", {ZoneName(Zone_)}), kLabel);
+		Screen_.Put(1, 3, T("Your time zone, as hours from UTC:"), kNormal);
+		Screen_.Put(1, 6, T("Such as -6, +1 or +5:30. Or nothing."), kDim);
+		Screen_.Put(1, 7, ZoneFirst_ ? T("Z in the calendar changes it later.") : T("Change it when your clocks change."), kDim);
+		Screen_.Put(1, 9, F("In UTC it is now {0}.", {Host_.FormatTime(Host_.Now())}), kDim);
+	}
+	else if (bSearch)
 	{
 		Screen_.Put(1, 1, FindBack_ == View::Mailbox ? T("Find private mail") : F("Find messages on {0}", {System_.Name}), kLabel);
 		Screen_.Put(1, 3, T("Part of the subject, the text or a name:"), kNormal);
@@ -3688,16 +3763,16 @@ void Session::DrawField()
 	else if (bEvent)
 	{
 		Screen_.Put(1, 1, View_ == View::EventTitle ? F("Add to the calendar of {0}", {Event_.SystemName}) : Event_.Title, kLabel);
-		Screen_.Put(1, 3, View_ == View::EventTitle ? T("What is it?") : View_ == View::EventWhen ? T("When, in UTC?") : T("Where, and what to bring (or nothing):"), kNormal);
+		Screen_.Put(1, 3, View_ == View::EventTitle ? T("What is it?") : View_ == View::EventWhen ? F("When, in {0}?", {ZoneName(Zone_)}) : T("Where, and what to bring (or nothing):"), kNormal);
 		if (View_ == View::EventWhen)
 		{
 			Screen_.Put(1, 6, T("Such as 18:00, or 12-24 18:00."), kDim);
 			Screen_.Put(1, 7, T("Or from now: 30m, 2h or 3d."), kDim);
-			Screen_.Put(1, 9, F("It is now {0}.", {Host_.FormatTime(Host_.Now())}), kDim);
+			Screen_.Put(1, 9, F("It is now {0}.", {When(Host_.Now())}), kDim);
 		}
 		else if (View_ == View::EventPlace)
 		{
-			Screen_.Put(1, 6, F("{0} UTC, in {1}", {Host_.FormatTime(Event_.StartsAt), HowLong(Event_.StartsAt - Host_.Now())}), kDim);
+			Screen_.Put(1, 6, F("{0} {1}, in {2}", {When(Event_.StartsAt), ZoneName(Zone_), HowLong(Event_.StartsAt - Host_.Now())}), kDim);
 		}
 	}
 	else if (bPoll)
@@ -3720,13 +3795,13 @@ void Session::DrawField()
 		Screen_.Put(1, 1, bOffer ? (GiveId_ != 0 ? T("Give it to a group") : T("Offer your board")) : bFind ? T("Players") : bServer ? T("The server's boards") : bName ? F("Run the {0} board", {Host_.UserGroup.Name}) : WritingMail_ ? T("Write private mail") : F("Post to {0}", {Boards_[static_cast<size_t>(BoardIndex_)].Name}), kLabel);
 		Screen_.Put(1, 3, bOffer ? (GiveId_ != 0 ? T("A player in that group:") : T("Its leader (name, or number like #12):")) : bFind ? T("Part of a name, or a number like #12:") : bServer ? T("Name of the board:") : View_ == View::SystemName ? T("Name of your board on the network:") : bName ? T("Name of the new board:") : bTo ? T("To (name, or a number such as #12):") : T("Subject:"), kNormal);
 	}
-	const std::u32string& Field = bName || bTrade || bPoll || bEvent || bSearch ? NameText_ : bTo ? ToText_ : SubjectText_;
+	const std::u32string& Field = bName || bTrade || bPoll || bEvent || bSearch || bZone ? NameText_ : bTo ? ToText_ : SubjectText_;
 	// Keep the end of the text in view.
 	const size_t Width = static_cast<size_t>(Screen_.Columns() - 3);
 	const size_t Start = Field.size() > Width ? Field.size() - Width : 0;
 	Screen_.CursorX = Screen_.Put(1, 4, Field.substr(Start), kBright);
 	Screen_.CursorY = 4;
-	Help_ = T("Enter:Next  Esc:Cancel");
+	Help_ = bZone && ZoneFirst_ ? T("Enter:Save  Esc:No, use UTC") : T("Enter:Next  Esc:Cancel");
 }
 
 void Session::DrawStyled(int X, int Y, const Styled& Text, size_t Start, size_t End, size_t SelectStart, size_t SelectEnd)
@@ -3877,7 +3952,7 @@ void Session::DrawBody()
 
 std::string Session::Until(int64_t Time) const
 {
-	return Time >= kForever ? T("for good") : F("until {0}", {Host_.FormatTime(Time)});
+	return Time >= kForever ? T("for good") : F("until {0}", {When(Time)});
 }
 
 std::string Session::MutedRefusal()
@@ -4408,7 +4483,7 @@ void Session::DrawOnePlayer()
 	const Standing& State = Player_.State;
 	const std::string Text = DescribeStanding(State);
 	Screen_.Put(1, 1, NameAndNumber(Player_.Who.Name, Player_.Who.Id) + (Text.empty() ? "" : ", " + Text), kLabel);
-	Screen_.Put(1, 2, State.BannedUntil != 0 ? F("Banned {0}", {Until(State.BannedUntil)}) : State.MutedUntil != 0 ? F("Muted {0}", {Until(State.MutedUntil)}) : F("Last on {0}", {Host_.FormatTime(Player_.LastSeen)}), kDim);
+	Screen_.Put(1, 2, State.BannedUntil != 0 ? F("Banned {0}", {Until(State.BannedUntil)}) : State.MutedUntil != 0 ? F("Muted {0}", {Until(State.MutedUntil)}) : F("Last on {0}", {When(Player_.LastSeen)}), kDim);
 	const std::vector<Action> Items = Actions();
 	const int Count = static_cast<int>(Items.size());
 	const int Rows = ListRows() - 2;
@@ -4435,7 +4510,7 @@ void Session::DrawLog()
 		{
 			Screen_.Fill(Y, kSelected);
 		}
-		int X = bWide ? Screen_.Put(1, Y, Host_.FormatTime(Item.At) + "  ", bSelected ? kSelected : kDim) : 1;
+		int X = bWide ? Screen_.Put(1, Y, When(Item.At) + "  ", bSelected ? kSelected : kDim) : 1;
 		X = Screen_.Put(X, Y, Item.Who + " ", bSelected ? kSelected : kLabel);
 		Screen_.Put(X, Y, Item.What, bSelected ? kSelected : kNormal);
 	}
@@ -4775,7 +4850,7 @@ void Session::DrawGroupBoards()
 	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
 	{
 		const GroupBoard& B = GroupBoards_[static_cast<size_t>(i)];
-		const std::string Leader = B.Leader.Id != 0 ? NameAndNumber(B.Leader.Name, B.Leader.Id) + (Screen_.Columns() >= 60 ? F(", last on {0}", {Host_.FormatTime(B.LeaderSeen)}) : "") : "";
+		const std::string Leader = B.Leader.Id != 0 ? NameAndNumber(B.Leader.Name, B.Leader.Id) + (Screen_.Columns() >= 60 ? F(", last on {0}", {When(B.LeaderSeen)}) : "") : "";
 		DrawRow(FirstRow() + i - Top, i == Selected_, "@" + std::to_string(B.Info.Id) + " " + B.Info.Name, (B.ClosedAt != 0 ? T("closed  ") : "") + Leader, B.ClosedAt != 0 ? kDim : kBright);
 	}
 	Help_ = Count == 0 ? T("Q:Back") : GroupBoards_[static_cast<size_t>(Selected_)].ClosedAt != 0 ? T("C:Reopen  G:Give to a group  Q:Back") : T("C:Close  G:Give to a group  Q:Back");

@@ -113,6 +113,10 @@ public:
 	virtual bool DeleteOffer(int64_t OfferId) override;
 	virtual bool IsSilent(int64_t UserId) override;
 	virtual void SetSilent(int64_t UserId, bool bSilent) override;
+	virtual int TimeZone(int64_t UserId) override;
+	virtual void SetTimeZone(int64_t UserId, int Minutes) override;
+	virtual bool ZoneAsked(int64_t UserId) override;
+	virtual void SetZoneAsked(int64_t UserId) override;
 	virtual std::string Language(int64_t UserId) override;
 	virtual void SetLanguage(int64_t UserId, const std::string& Code) override;
 	virtual int UnreadMail(int64_t UserId) override;

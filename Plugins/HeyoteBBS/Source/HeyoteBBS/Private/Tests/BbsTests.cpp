@@ -534,6 +534,8 @@ bool FBbsCalendarTest::RunTest(const FString&)
 	TestTrue("Empty", Shows(A, "Nothing is planned") && Shows(A, "A:Add an event"));
 	Type(A, "aBoss fight\n");
 	TestTrue("Asks when", Shows(A, "When, in UTC?") && Shows(A, "It is now"));
+	TestTrue("Zones", bbs::ReadZone("") == 0 && bbs::ReadZone("utc") == 0 && bbs::ReadZone("+2") == 120 && bbs::ReadZone("-6") == -360 && bbs::ReadZone("UTC +5:30") == 330 && bbs::ReadZone("9") == 540 &&
+						 !bbs::ReadZone("15") && !bbs::ReadZone("-13") && !bbs::ReadZone("2:75") && !bbs::ReadZone("east") && bbs::ZoneName(0) == "UTC" && bbs::ZoneName(-210) == "UTC-3:30" && bbs::ZoneName(60) == "UTC+1");
 	Type(A, "whenever\n");
 	TestTrue("Not a time", Shows(A, "That isn't a time"));
 	for (int32 i = 0; i < 8; ++i)
@@ -1054,7 +1056,7 @@ bool FBbsLanguageTest::RunTest(const FString&)
 	TestEqual("Those in the plugin", static_cast<int32>(All.size()), 3);
 	for (const bbs::Language& L : All)
 	{
-		TestEqual(FString(UTF8_TO_TCHAR(L.Code.c_str())) + TEXT(" has them all"), static_cast<int32>(L.Texts.size()), 534);
+		TestEqual(FString(UTF8_TO_TCHAR(L.Code.c_str())) + TEXT(" has them all"), static_cast<int32>(L.Texts.size()), 546);
 	}
 
 	FTestBoard T;
@@ -1085,6 +1087,77 @@ bool FBbsLanguageTest::RunTest(const FString&)
 		TestTrue("English after the last", Shows(A, "Message boards") && Shows(A, "Language: English"));
 	}
 	TestTrue("English is kept too", Shows(bbs::Session(T.Store, Host, Alex, Device), "Message boards"));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsZoneTest, "HeyoteBBS.TimeZone", Flags)
+bool FBbsZoneTest::RunTest(const FString&)
+{
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const bbs::User Sam{T.Store.Login(TEXT("s"), TEXT("Sam"), bbs::level::Moderator), "Sam"};
+	const bbs::User Alex{T.Store.Login(TEXT("a"), TEXT("Alex")), "Alex"};
+	const bbs::Device Device{"Terminal"};
+	// Thursday 17 December 2026, 18:30 UTC.
+	const int64 Now = FDateTime(2026, 12, 17, 18, 30).ToUnixTimestamp();
+	bbs::Host Host = MakeHost();
+	Host.Now = [Now] { return static_cast<int64_t>(Now); };
+	Host.FormatTime = [](int64_t Time) { return std::string(TCHAR_TO_UTF8(*FDateTime::FromUnixTimestamp(Time).ToString(TEXT("%Y-%m-%d %H:%M")))); };
+
+	bbs::Session S(T.Store, Host, Sam, Device);
+	Type(S, "cz");
+	TestTrue("Asks", Shows(S, "Time zone: UTC") && Shows(S, "In UTC it is now 2026-12-17 18:30"));
+	Type(S, "noon\n");
+	TestTrue("Not one", Shows(S, "That isn't a time zone"));
+	S.Key(bbs::key::Escape);
+	Type(S, "z-6\n");
+	TestTrue("Chosen", Shows(S, "Times are in UTC-6 now") && T.Store.TimeZone(Sam.Id) == -360);
+	// 20:00 for Sam is 02:00 the next day in UTC.
+	Type(S, "aRaid\n");
+	TestTrue("Their own clock", Shows(S, "When, in UTC-6?") && Shows(S, "It is now 2026-12-17 12:30"));
+	Type(S, "20:00\n");
+	TestTrue("Says when", Shows(S, "2026-12-17 20:00 UTC-6, in 7 h 30 min"));
+	Type(S, "\n");
+	const std::vector<bbs::Event> Events = T.Store.Events(Sam.Id, {bbs::kMainSystem});
+	TestTrue("Kept in UTC", Events.size() == 1 && Events[0].StartsAt == FDateTime(2026, 12, 18, 2, 0).ToUnixTimestamp());
+	TestTrue("Shown their way", Shows(S, "2026-12-17 20:00"));
+
+	// Whoever is new is asked first, and may say no.
+	bbs::Host Asks = Host;
+	Asks.AskZone = true;
+	const bbs::User Newt{T.Store.Login(TEXT("n"), TEXT("Newt")), "Newt"};
+	{
+		bbs::Session N(T.Store, Asks, Newt, Device);
+		TestTrue("Asked first", Shows(N, "Your time zone") && Shows(N, "Esc:No, use UTC"));
+		Type(N, "x\n");
+		TestTrue("Must be one", Shows(N, "That isn't a time zone") && Shows(N, "Your time zone"));
+	}
+	{
+		bbs::Session N(T.Store, Asks, Newt, Device);
+		TestTrue("Again if they left", Shows(N, "Your time zone"));
+		N.Key(bbs::key::Escape);
+		TestTrue("No is an answer", Shows(N, "Times stay in UTC") && Shows(N, "Message boards") && T.Store.TimeZone(Newt.Id) == 0);
+	}
+	TestTrue("Not asked again", Shows(bbs::Session(T.Store, Asks, Newt, Device), "Message boards"));
+	TestTrue("Nor who chose before", Shows(bbs::Session(T.Store, Asks, Sam, Device), "Message boards"));
+	{
+		bbs::Session N(T.Store, Asks, Alex, Device);
+		Type(N, "+1\n");
+		TestTrue("An answer goes on", Shows(N, "Times are in UTC+1 now") && Shows(N, "Message boards"));
+		T.Store.SetTimeZone(Alex.Id, 0);
+	}
+
+	bbs::Session A(T.Store, Host, Alex, Device);
+	Type(A, "c");
+	TestTrue("UTC for who never said", Shows(A, "2026-12-18 02:00") && Shows(A, "in 7 h 30"));
+	Type(A, "z+5:30\n\n");
+	TestTrue("Another zone", Shows(A, "2026-12-18 07:30 UTC+5:30, in 7 h 30 min"));
+	Type(A, "qzutc\n");
+	TestTrue("Back to UTC", Shows(A, "Times are in UTC now") && Shows(A, "2026-12-18 02:00"));
+	TestTrue("Is kept", Shows(bbs::Session(T.Store, Host, Sam, Device), "Message boards") && T.Store.TimeZone(Sam.Id) == -360 && T.Store.TimeZone(Alex.Id) == 0);
 	return true;
 }
 

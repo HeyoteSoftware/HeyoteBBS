@@ -27,7 +27,9 @@ function Start-Game([string]$Name, [string]$Arguments) {
 }
 
 function Start-Server([string]$Name, [string]$Extra = '') {
-    $p = Start-Game $Name "/Game/Maps/Station -server -nullrhi -port=$port `"-BbsDatabase=$out\board.sqlite`" $Extra"
+    # Only one test is about the question that new players get.
+    $ask = if ($Extra -match 'bAskTimeZone') { '' } else { '-ini:Game:[/Script/HeyoteBBS.BbsSettings]:bAskTimeZone=False' }
+    $p = Start-Game $Name "/Game/Maps/Station -server -nullrhi -port=$port `"-BbsDatabase=$out\board.sqlite`" $ask $Extra"
     for ($i = 0; $i -lt 120; $i++) {
         Start-Sleep 1
         if ((Test-Path "$out\$Name.log") -and (Select-String -Path "$out\$Name.log" -Pattern 'IpNetDriver listening on port' -Quiet)) { return $p }
@@ -229,6 +231,15 @@ try {
     $fay = Start-Player 'fay' 'Fay' 'fay' ("wait 1;walk Dock terminal;wait 1;use;expect Restart at noon;key 1;expect Station Net;type x;expect Language: English;type l;expect Nachrichtenbretter;screen;$(Shot 'german')type b;expect Suchen;screen;type qq;closed;" +
         "walk Lounge terminal;wait 1;use;expect Umfrage;type x;expect Private Post;type l;expect Correo privado;type l;expect Forums;screen;type l;expect Message boards;type q;closed;quit")
     Wait-Player $fay 'fay'
+    $server.Kill(); $server.WaitForExit()
+
+    # Gus is asked for his time zone and gives it. Hal says no. Neither is asked again.
+    $server = Start-Server 'server21' '-ini:Game:[/Script/HeyoteBBS.BbsSettings]:bAskTimeZone=True'
+    $gus = Start-Player 'gus' 'Gus' 'gus' ("wait 1;walk Dock terminal;wait 1;use;expect Your time zone;screen;$(Shot 'time_zone')type -6;key 1;expect Times are in UTC-6 now;key 1;type x;type c;expect Z:Time zone;type z;expect Time zone: UTC-6;" +
+        "key 3;type q;type q;closed;wait 2;use;expect Station Net;screen;type x;type q;closed;quit")
+    Wait-Player $gus 'gus'
+    $hal = Start-Player 'hal' 'Hal' 'hal' 'wait 1;walk Dock terminal;wait 1;use;expect Esc:No, use UTC;key 3;expect Times stay in UTC;key 1;type x;type q;closed;wait 2;use;expect Station Net;type x;type q;closed;quit'
+    Wait-Player $hal 'hal'
     $server.Kill(); $server.WaitForExit()
 
     # The server goes back to the first backup, from before that and without Alex's long post.

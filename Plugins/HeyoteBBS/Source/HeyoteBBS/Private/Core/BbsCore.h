@@ -428,6 +428,12 @@ public:
 	virtual bool IsSilent(int64_t UserId) = 0;
 	virtual void SetSilent(int64_t UserId, bool Silent) = 0;
 	// Such as "de". Empty if they never chose one.
+	// How far their clock is from UTC, in minutes. 0 if they never said.
+	virtual int TimeZone(int64_t UserId) = 0;
+	virtual void SetTimeZone(int64_t UserId, int Minutes) = 0;
+	// Whether they chose one, or chose not to.
+	virtual bool ZoneAsked(int64_t UserId) = 0;
+	virtual void SetZoneAsked(int64_t UserId) = 0;
 	virtual std::string Language(int64_t UserId) = 0;
 	virtual void SetLanguage(int64_t UserId, const std::string& Code) = 0;
 
@@ -501,6 +507,8 @@ struct Host
 	const std::vector<bbs::Language>* Languages = nullptr;
 	// What the player's game is in, for those who never chose.
 	std::string GameLanguage;
+	// Whether a player is asked for their time zone the first time they log on.
+	bool AskZone = false;
 	// Whether a player sees what is new before the main menu, if anything is.
 	bool NewsFirst = false;
 	// The game tells what happens to groups.
@@ -570,7 +578,7 @@ public:
 private:
 	enum class View { Main, News, Boards, Messages, Read, Mailbox, ReadMail, Online, To, Subject, Body, Network, Manage, Carry, SystemName, BoardName, Members, MemberRights, Look,
 		Staff, Reports, OneReport, Players, OnePlayer, FindPlayer, Log, ServerBoards, ServerBoard, Move, OfferTo, GroupBoards,
-		Trade, OneOffer, OfferItem, OfferPrice, FindOffer, PollQuestion, PollChoice, Calendar, OneEvent, EventTitle, EventWhen, EventPlace, Find, Found, Announce, Announcements };
+		Trade, OneOffer, OfferItem, OfferPrice, FindOffer, PollQuestion, PollChoice, Calendar, OneEvent, EventTitle, EventWhen, EventPlace, Find, Found, Announce, Announcements, Zone };
 	static bool IsField(View V);
 	struct Line { size_t Start; size_t End; };
 	struct MenuItem { char32_t Key; std::string Text; int New; };
@@ -684,6 +692,9 @@ private:
 	int Before(int Index) const;
 	// Shows those that the player hasn't seen, the oldest first. False if there are none.
 	bool ShowUnseen();
+	// A time as the player's own clock has it.
+	std::string When(int64_t Time) const;
+	void ZoneEntered(const std::string& Text);
 	// A text in the player's language, and one with values where {0}, {1} and so on are. The English ones are in Languages/*.txt.
 	std::string T(const std::string& Text) const;
 	std::string F(const std::string& Text, const std::vector<std::string>& Values) const;
@@ -801,6 +812,12 @@ private:
 	char32_t MenuKey_ = 0;
 	// Null is English.
 	const bbs::Language* Language_ = nullptr;
+	// How far the player's clock is from UTC, in minutes.
+	int Zone_ = 0;
+	// They are asked before anything else, and may say no.
+	bool ZoneFirst_ = false;
+	// After the time zone, on the first time: what the staff tell everyone, or what is new.
+	void ShowFirst();
 	std::string Status_;
 	bool StatusIsError_ = false;
 	std::string Help_;

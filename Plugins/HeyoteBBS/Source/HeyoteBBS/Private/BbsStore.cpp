@@ -10,7 +10,7 @@
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 
-static constexpr int32 SchemaVersion = 16;
+static constexpr int32 SchemaVersion = 17;
 
 static int64 GetInt(const FSQLitePreparedStatement& Row, int32 Column)
 {
@@ -293,6 +293,14 @@ bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArra
 	if (Version < 16)
 	{
 		bOk = bOk && Db.Execute(TEXT("ALTER TABLE players ADD COLUMN language TEXT NOT NULL DEFAULT ''"));
+		bOk = bOk && Db.SetUserVersion(SchemaVersion);
+	}
+	if (Version < 17)
+	{
+		// In minutes from UTC.
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE players ADD COLUMN time_zone INTEGER NOT NULL DEFAULT 0"));
+		// They chose one, or chose not to.
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE players ADD COLUMN zone_asked INTEGER NOT NULL DEFAULT 0"));
 		bOk = bOk && Db.SetUserVersion(SchemaVersion);
 	}
 	bOk = bOk && Run(TEXT("DELETE FROM announcements WHERE ends_at <= ?"), Now());
@@ -696,6 +704,26 @@ bool FBbsStore::AddOffer(int64_t UserId, bool bWanted, const std::string& Item, 
 bool FBbsStore::DeleteOffer(int64_t OfferId)
 {
 	return Run(TEXT("DELETE FROM offers WHERE id = ?"), int64(OfferId));
+}
+
+int FBbsStore::TimeZone(int64_t UserId)
+{
+	return static_cast<int>(Count(TEXT("SELECT time_zone FROM players WHERE id = ?"), UserId));
+}
+
+void FBbsStore::SetTimeZone(int64_t UserId, int Minutes)
+{
+	Run(TEXT("UPDATE players SET time_zone = ?, zone_asked = 1 WHERE id = ?"), int32(Minutes), int64(UserId));
+}
+
+bool FBbsStore::ZoneAsked(int64_t UserId)
+{
+	return Count(TEXT("SELECT zone_asked FROM players WHERE id = ?"), UserId) != 0;
+}
+
+void FBbsStore::SetZoneAsked(int64_t UserId)
+{
+	Run(TEXT("UPDATE players SET zone_asked = 1 WHERE id = ?"), int64(UserId));
 }
 
 std::string FBbsStore::Language(int64_t UserId)

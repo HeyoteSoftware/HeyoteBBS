@@ -77,7 +77,8 @@ Turn it off with **Whats New First** in the settings. It also doesn't come first
 **C** on the main menu shows what is planned, soonest first: on the server, on the player's own group's board, and on the board they are connected to.
 
 - **Add an event** with **A**: what it is, when, and where. Moderators add them for the whole server. A group's leader, and members with the **Announce** right, add them for the group. Only those who can enter a group's board see its events.
-- **Times** are in UTC, such as `18:00` or `12-24 18:00`, or from now, such as `30m`, `2h` or `3d`. The calendar always says how long it is until then too, so nobody has to work out the difference.
+- **Time zones:** the first time a player logs on they are asked how far their clock is from UTC, such as `-6` or `+5:30`. **Esc** is no, and `bAskTimeZone=False` is never to ask. **Z** in the calendar changes it. With one, they see and type all times their own way, also the dates of messages. Without it, times are in UTC. It doesn't follow summer time, so they change it when their clocks change.
+- **Times** are typed such as `18:00` or `12-24 18:00`, or from now, such as `30m`, `2h` or `3d`. The calendar always says how long it is until then too, so nobody has to work out the difference.
 - **C** on an event says you are coming, and everyone who can see the event sees who is. Fifteen minutes before, those players get a line of text, and their light and sound, unless they are in silent mode.
 
 An event stays for three hours after it starts. `MaxEventsPerCalendar` is how many each calendar can have, and 0 is no calendar.

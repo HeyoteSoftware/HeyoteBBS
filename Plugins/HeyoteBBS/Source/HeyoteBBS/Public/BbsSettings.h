@@ -211,6 +211,10 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Limits", meta = (ClampMin = 1, ClampMax = 365, Units = "days"))
 	int32 OfferDays = 7;
 
+	/** Players are asked for their time zone the first time they log on. They may say no, and then times are in UTC. */
+	UPROPERTY(config, EditAnywhere, Category = "HeyoteBBS")
+	bool bAskTimeZone = true;
+
 	/** Players who connect see what is new before the main menu, if anything is. */
 	UPROPERTY(config, EditAnywhere, Category = "HeyoteBBS")
 	bool bWhatsNewFirst = true;

@@ -156,6 +156,60 @@ std::optional<int64_t> ReadTime(const std::string& Text, int64_t Now)
 	return std::nullopt;
 }
 
+std::optional<int> ReadZone(const std::string& Text)
+{
+	std::string Rest;
+	for (const char C : Text)
+	{
+		if (C != ' ')
+		{
+			Rest += static_cast<char>(C >= 'a' && C <= 'z' ? C - 32 : C);
+		}
+	}
+	if (Rest.starts_with("UTC") || Rest.starts_with("GMT"))
+	{
+		Rest.erase(0, 3);
+	}
+	if (Rest.empty())
+	{
+		return 0;
+	}
+	const bool bWest = Rest[0] == '-';
+	if (Rest[0] == '+' || Rest[0] == '-')
+	{
+		Rest.erase(0, 1);
+	}
+	const auto Number = [](const std::string& Digits, int Most) -> std::optional<int> {
+		if (Digits.empty() || Digits.size() > 2 || Digits.find_first_not_of("0123456789") != std::string::npos)
+		{
+			return std::nullopt;
+		}
+		const int Value = std::stoi(Digits);
+		return Value <= Most ? std::optional<int>(Value) : std::nullopt;
+	};
+	const size_t Colon = Rest.find(':');
+	const auto Hours = Number(Rest.substr(0, Colon), 14);
+	const auto Minutes = Colon == std::string::npos ? std::optional<int>(0) : Number(Rest.substr(Colon + 1), 59);
+	if (!Hours || !Minutes)
+	{
+		return std::nullopt;
+	}
+	// The world's clocks are from 12 hours behind to 14 ahead.
+	const int All = (*Hours * 60 + *Minutes) * (bWest ? -1 : 1);
+	return All >= -12 * 60 && All <= 14 * 60 ? std::optional<int>(All) : std::nullopt;
+}
+
+std::string ZoneName(int Minutes)
+{
+	if (Minutes == 0)
+	{
+		return "UTC";
+	}
+	const int Size = Minutes < 0 ? -Minutes : Minutes;
+	const std::string Part = Size % 60 == 0 ? "" : std::string(Size % 60 < 10 ? ":0" : ":") + std::to_string(Size % 60);
+	return std::string(Minutes < 0 ? "UTC-" : "UTC+") + std::to_string(Size / 60) + Part;
+}
+
 std::string HowLong(int64_t Seconds)
 {
 	const int64_t Minutes = std::max<int64_t>(0, Seconds) / 60;

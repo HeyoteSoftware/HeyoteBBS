@@ -47,6 +47,10 @@ Screen DrawIdle(const std::string& Text, const std::string& Name, bool InUse, co
 // A time that a player typed, in UTC: 2026-12-24 18:00, 12-24 18:00, 18:00, or from now, such as 30m, 2h or 3d. Without a
 // year or a date it is the next such time. Nothing if it isn't one.
 std::optional<int64_t> ReadTime(const std::string& Text, int64_t Now);
+// How far a player's clock is from UTC, in minutes, as they typed it: +2, -6, +5:30 or UTC+2. Nothing typed, or UTC, is 0. Nothing if it isn't one.
+std::optional<int> ReadZone(const std::string& Text);
+// Such as UTC, UTC+2 or UTC-3:30.
+std::string ZoneName(int Minutes);
 // How long that is, such as 2 d 5 h. For players who don't know what UTC is for them.
 std::string HowLong(int64_t Seconds);
 
