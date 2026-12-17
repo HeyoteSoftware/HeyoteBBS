@@ -1,0 +1,12 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "5.9",
+	"Category": "Samples",
+	"Description": "A multiplayer sample for the HeyoteBBS plugin: terminals and tablets.",
+	"Modules": [ { "Name": "HeyoteBBSSample", "Type": "Runtime", "LoadingPhase": "Default" } ],
+	"Plugins": [
+		{ "Name": "HeyoteBBS", "Enabled": true },
+		{ "Name": "PythonScriptPlugin", "Enabled": true, "TargetAllowList": [ "Editor" ] },
+		{ "Name": "EditorScriptingUtilities", "Enabled": true, "TargetAllowList": [ "Editor" ] }
+	]
+}

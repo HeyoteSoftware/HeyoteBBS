@@ -1,0 +1,18 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "HeyoteBBS",
+	"Description": "In-game message boards and private mail, used through terminals and tablets in the world. Self-contained: no connection to the outside world.",
+	"Category": "Gameplay",
+	"CreatedBy": "Heyote Software",
+	"CreatedByURL": "",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"CanContainContent": true,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"Modules": [ { "Name": "HeyoteBBS", "Type": "Runtime", "LoadingPhase": "Default" } ],
+	"Plugins": [ { "Name": "SQLiteCore", "Enabled": true } ]
+}
