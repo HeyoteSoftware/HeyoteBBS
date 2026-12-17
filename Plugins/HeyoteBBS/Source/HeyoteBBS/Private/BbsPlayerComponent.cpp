@@ -2,6 +2,7 @@
 
 #include "BbsPlayerComponent.h"
 
+#include "BbsStrings.h"
 #include "BbsDevice.h"
 #include "BbsIdentity.h"
 #include "BbsSettings.h"
@@ -53,17 +54,6 @@ public:
 	bool bFirst = true;
 	double RefreshedAt = 0.0;
 };
-
-static std::string ToUtf8(const FString& S)
-{
-	const FTCHARToUTF8 Text(*S, S.Len());
-	return std::string(reinterpret_cast<const char*>(Text.Get()), static_cast<size_t>(Text.Length()));
-}
-
-static FString ToFString(const std::string& S)
-{
-	return FString(FUTF8ToTCHAR(S.data(), static_cast<int32>(S.size())));
-}
 
 UBbsPlayerComponent::UBbsPlayerComponent()
 {
