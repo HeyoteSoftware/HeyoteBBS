@@ -9,7 +9,7 @@
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 
-static constexpr int32 SchemaVersion = 15;
+static constexpr int32 SchemaVersion = 16;
 
 static FString ToFString(const std::string& S)
 {
@@ -298,6 +298,11 @@ bool FBbsStore::Open(const FString& Path, const FString& SystemName, const TArra
 	{
 		bOk = bOk && Db.Execute(TEXT("CREATE TABLE announcements(id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER NOT NULL, text TEXT NOT NULL, posted_at INTEGER NOT NULL, ends_at INTEGER NOT NULL)"));
 		bOk = bOk && Db.Execute(TEXT("ALTER TABLE players ADD COLUMN seen_announcement INTEGER NOT NULL DEFAULT 0"));
+		bOk = bOk && Db.SetUserVersion(SchemaVersion);
+	}
+	if (Version < 16)
+	{
+		bOk = bOk && Db.Execute(TEXT("ALTER TABLE players ADD COLUMN language TEXT NOT NULL DEFAULT ''"));
 		bOk = bOk && Db.SetUserVersion(SchemaVersion);
 	}
 	bOk = bOk && Run(TEXT("DELETE FROM announcements WHERE ends_at <= ?"), Now());
@@ -701,6 +706,18 @@ bool FBbsStore::AddOffer(int64_t UserId, bool bWanted, const std::string& Item, 
 bool FBbsStore::DeleteOffer(int64_t OfferId)
 {
 	return Run(TEXT("DELETE FROM offers WHERE id = ?"), int64(OfferId));
+}
+
+std::string FBbsStore::Language(int64_t UserId)
+{
+	std::string Out;
+	Query(TEXT("SELECT language FROM players WHERE id = ?"), [&Out](const FSQLitePreparedStatement& Row) { Out = GetText(Row, 0); }, int64(UserId));
+	return Out;
+}
+
+void FBbsStore::SetLanguage(int64_t UserId, const std::string& Code)
+{
+	Run(TEXT("UPDATE players SET language = IFNULL(?, '') WHERE id = ?"), ToFString(Code), int64(UserId));
 }
 
 bool FBbsStore::IsSilent(int64_t UserId)

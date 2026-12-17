@@ -2,6 +2,8 @@
 
 #include "BbsText.h"
 
+#include <optional>
+#include <set>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -161,6 +163,104 @@ std::string HowLong(int64_t Seconds)
 		return std::to_string(Large) + LargeUnit + (Small > 0 ? " " + std::to_string(Small) + SmallUnit : "");
 	};
 	return Minutes >= 1440 ? Two(Minutes / 1440, " d", Minutes % 1440 / 60, " h") : Minutes >= 60 ? Two(Minutes / 60, " h", Minutes % 60, " min") : std::to_string(Minutes) + " min";
+}
+
+const std::string& Language::Get(const std::string& English) const
+{
+	const auto Found = Texts.find(English);
+	return Found == Texts.end() ? English : Found->second;
+}
+
+std::string FillIn(const std::string& Text, const std::vector<std::string>& Values)
+{
+	std::string Out;
+	for (size_t i = 0; i < Text.size(); ++i)
+	{
+		if (Text[i] == '{' && i + 2 < Text.size() && Text[i + 2] == '}' && Text[i + 1] >= '0' && Text[i + 1] < '0' + static_cast<int>(Values.size()))
+		{
+			Out += Values[static_cast<size_t>(Text[i + 1] - '0')];
+			i += 2;
+		}
+		else
+		{
+			Out += Text[i];
+		}
+	}
+	return Out;
+}
+
+bool FitsEnglish(const std::string& English, const std::string& Other)
+{
+	const auto Parts = [](const std::string& Text) {
+		std::multiset<std::string> Out;
+		for (size_t i = 0; i < Text.size(); ++i)
+		{
+			if (Text[i] == '{')
+			{
+				Out.insert(Text.substr(i, 3));
+			}
+			// A key is right before the colon, and what it does is right after it.
+			else if (Text[i] == ':' && i > 0 && i + 1 < Text.size() && Text[i + 1] != ' ' && Text[i + 1] != '{' && Text[i - 1] != '}')
+			{
+				const size_t Space = Text.rfind(' ', i);
+				Out.insert(Text.substr(Space == std::string::npos ? 0 : Space + 1, i - (Space == std::string::npos ? 0 : Space + 1)));
+			}
+		}
+		return Out;
+	};
+	const auto Ends = [](const std::string& Text) { return Text.size() - std::min(Text.size(), Text.find_last_not_of(' ') + 1); };
+	return !Other.empty() && Parts(English) == Parts(Other) && Ends(English) == Ends(Other);
+}
+
+Language ReadLanguage(const std::string& Code, const std::string& File, std::vector<std::string>* Bad)
+{
+	Language Out;
+	Out.Code = Code;
+	const auto Quoted = [](const std::string& Line, size_t& At) -> std::optional<std::string> {
+		At = Line.find('"', At);
+		if (At == std::string::npos)
+		{
+			return std::nullopt;
+		}
+		std::string Text;
+		for (++At; At < Line.size(); ++At)
+		{
+			if (Line[At] == '"')
+			{
+				++At;
+				return Text;
+			}
+			At += Line[At] == '\\' && At + 1 < Line.size() ? 1 : 0;
+			Text += Line[At];
+		}
+		return std::nullopt;
+	};
+	for (size_t Start = 0; Start < File.size();)
+	{
+		const size_t End = std::min(File.find('\n', Start), File.size());
+		const std::string Line = File.substr(Start, End - Start);
+		Start = End + 1;
+		if (Line.empty() || Line[0] == '#' || Line[0] == '\r')
+		{
+			continue;
+		}
+		size_t At = 0;
+		const auto English = Quoted(Line, At);
+		const auto Other = English ? Quoted(Line, At) : std::nullopt;
+		if (Other && *English == "English")
+		{
+			Out.Name = *Other;
+		}
+		else if (Other && FitsEnglish(*English, *Other))
+		{
+			Out.Texts[*English] = *Other;
+		}
+		else if (Bad)
+		{
+			Bad->push_back(Line);
+		}
+	}
+	return Out;
 }
 
 GroupLine ReadLogLine(const std::string& Text)

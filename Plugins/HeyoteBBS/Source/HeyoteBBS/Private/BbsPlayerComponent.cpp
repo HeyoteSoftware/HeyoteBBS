@@ -5,6 +5,7 @@
 #include "BbsDevice.h"
 #include "BbsIdentity.h"
 #include "BbsSettings.h"
+#include "BbsLanguages.h"
 #include "BbsStore.h"
 #include "BbsSubsystem.h"
 #include "Core/BbsCore.h"
@@ -167,7 +168,7 @@ void UBbsPlayerComponent::Request(ABbsDevice* Device)
 	{
 		return;
 	}
-	ServerUse(Device, MakeProof(KeyBoardId));
+	ServerUse(Device, MakeProof(KeyBoardId), GetGameLanguage());
 }
 
 FString UBbsPlayerComponent::MakeProof(const FString& BoardId) const
@@ -188,17 +189,17 @@ FString UBbsPlayerComponent::GetNewsFor(const ABbsDevice* Device) const
 	}
 	if (!News.Announcement.IsEmpty())
 	{
-		return TEXT("ANNOUNCEMENT");
+		return InTheirLanguage(TEXT("ANNOUNCEMENT"));
 	}
 	if (!News.Event.IsEmpty())
 	{
-		return TEXT("EVENT SOON");
+		return InTheirLanguage(TEXT("EVENT SOON"));
 	}
 	if (News.Mail > 0 && Device->bHasMail)
 	{
-		return TEXT("NEW MAIL");
+		return InTheirLanguage(TEXT("NEW MAIL"));
 	}
-	return News.Posts > 0 && (Device->bHasNetwork || Device->GetSign().Name == News.Board) ? TEXT("NEW POSTS") : FString();
+	return News.Posts > 0 && (Device->bHasNetwork || Device->GetSign().Name == News.Board) ? InTheirLanguage(TEXT("NEW POSTS")) : FString();
 }
 
 void UBbsPlayerComponent::OnRep_News(const FBbsNews& Old)
@@ -347,9 +348,22 @@ void UBbsPlayerComponent::ClientClosed_Implementation()
 	OnDeviceOpen.Broadcast(false);
 }
 
+FString UBbsPlayerComponent::InTheirLanguage(const FString& English) const
+{
+	const FString Code = News.Language.IsEmpty() ? GetGameLanguage() : News.Language;
+	// What is after a colon was written by a player.
+	FString Start, Rest;
+	if (English.Split(TEXT(": "), &Start, &Rest))
+	{
+		const FString Other = TranslateBbs(Start + TEXT(": "), Code);
+		return Other + Rest;
+	}
+	return TranslateBbs(English, Code);
+}
+
 void UBbsPlayerComponent::ClientNotice_Implementation(const FString& Text)
 {
-	OnNotice.Broadcast(Text);
+	OnNotice.Broadcast(InTheirLanguage(Text));
 }
 
 void UBbsPlayerComponent::ShowScreen()
@@ -449,6 +463,7 @@ void UBbsPlayerComponent::UpdateNews()
 	if (bMember)
 	{
 		New.bSilent = Store->IsSilent(PlayerNumber);
+		New.Language = ToFString(Store->Language(PlayerNumber));
 		New.Mail = Store->NewMail(PlayerNumber);
 		New.Event = Store->SoonEvent(PlayerNumber);
 		const FBbsGroup Group = Bbs->FindGroup(GetPlayer());
@@ -475,8 +490,10 @@ void UBbsPlayerComponent::UpdateNews()
 	}
 }
 
-void UBbsPlayerComponent::ServerUse_Implementation(ABbsDevice* Device, const FString& Proof)
+void UBbsPlayerComponent::ServerUse_Implementation(ABbsDevice* Device, const FString& Proof, const FString& InLanguage)
 {
+	// It is only compared with those there are.
+	GameLanguage = InLanguage.Left(8);
 	APlayerController* Player = GetPlayer();
 	// Never trust the player's game about what they can reach.
 	if (!Device || !Player || Session)
@@ -522,6 +539,8 @@ void UBbsPlayerComponent::OpenSession(ABbsDevice* Device, const FString& Proof)
 	const UBbsSettings& Settings = *GetDefault<UBbsSettings>();
 	bbs::Host Host;
 	Host.SystemName = ToUtf8(Settings.SystemName);
+	Host.Languages = &GetBbsLanguages();
+	Host.GameLanguage = ToUtf8(GameLanguage);
 	Host.UserGroup = bbs::Group{ToUtf8(PlayerGroup.Id), ToUtf8(PlayerGroup.Name), PlayerGroup.bLeader};
 	Host.GroupSystems = Settings.bGroupBoards && Bbs->GetGroup.IsBound();
 	Host.MaxGroupBoards = Settings.MaxBoardsPerGroup;

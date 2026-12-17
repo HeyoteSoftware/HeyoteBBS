@@ -96,6 +96,14 @@ They read boards and mail as before, and can vote, say they are coming to an eve
 
 In the sample, add `?Guest=1` to the address to join as such a player.
 
+## Languages
+
+The screens are in English, German, Spanish or French. At first it is the language of the player's game, and **L** on the main menu changes it. What players write isn't translated.
+
+Each language is a text file in `Plugins/HeyoteBBS/Languages`, such as `de.txt`, with lines like `"Posted." = "Gesendet."`. To add one, put a file there with `"English" = "its own name"` as its first line. `python Scripts/list_texts.py new` writes all that there is to translate, and without `new` it says what each file lacks and what is too long for a tablet. The server reads the files when it starts. Lines that don't fit are left out, and its log names them.
+
+The translations were made by a machine, so corrections are welcome. The screens can't show languages with wide letters, such as Chinese, or that are written from right to left. The staff's log, the idle screens and messages from the game's own code stay in English.
+
 ## Conversations and search
 
 Answers stand under the message they answer, and a conversation moves to the top of the list when somebody answers in it. `(+3)` is how many answers it has. **N** and **P** while reading go through one conversation and then the next.

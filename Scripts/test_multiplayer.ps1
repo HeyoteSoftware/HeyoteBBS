@@ -224,6 +224,13 @@ try {
     Wait-Player $alex3 'alex3'
     $server.Kill(); $server.WaitForExit()
 
+    # Fay changes the language, which is still so on another device.
+    $server = Start-Server 'server20'
+    $fay = Start-Player 'fay' 'Fay' 'fay' ("wait 1;walk Dock terminal;wait 1;use;expect Restart at noon;key 1;expect Station Net;type x;expect Language: English;type l;expect Nachrichtenbretter;screen;$(Shot 'german')type b;expect Suchen;screen;type qq;closed;" +
+        "walk Lounge terminal;wait 1;use;expect Umfrage;type x;expect Private Post;type l;expect Correo privado;type l;expect Forums;screen;type l;expect Message boards;type q;closed;quit")
+    Wait-Player $fay 'fay'
+    $server.Kill(); $server.WaitForExit()
+
     # The server goes back to the first backup, from before that and without Alex's long post.
     $backup = (Get-ChildItem "$out\Backups\board-*-daily.sqlite" | Sort-Object Name | Select-Object -First 1).Name
     $server = Start-Server 'server10' "`"-ExecCmds=Bbs.Restore $backup`""

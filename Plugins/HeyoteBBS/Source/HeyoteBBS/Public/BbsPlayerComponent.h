@@ -58,6 +58,10 @@ struct FBbsNews
 	UPROPERTY(BlueprintReadOnly, Category = "HeyoteBBS")
 	FString Event;
 
+	/** The one they chose for the screens, such as "de". Empty if they never did, and then it is the game's. */
+	UPROPERTY(BlueprintReadOnly, Category = "HeyoteBBS")
+	FString Language;
+
 	/** The player wants no light and no sound. */
 	UPROPERTY(BlueprintReadOnly, Category = "HeyoteBBS")
 	bool bSilent = false;
@@ -145,7 +149,7 @@ public:
 
 private:
 	UFUNCTION(Server, Reliable)
-	void ServerUse(ABbsDevice* Device, const FString& Proof);
+	void ServerUse(ABbsDevice* Device, const FString& Proof, const FString& InLanguage);
 	UFUNCTION(Server, Reliable)
 	void ServerKeys(const TArray<uint16>& Keys);
 	UFUNCTION(Server, Reliable)
@@ -209,6 +213,8 @@ private:
 	float KeyAllowance = 0.f;
 	double LastPasteAt = 0.0;
 	/** What their game sent to say who they are. */
+	FString GameLanguage;
+	FString InTheirLanguage(const FString& English) const;
 	FString KnownProof;
 	bool bAskedWho = false;
 	double NextNewsAt = 0.0;

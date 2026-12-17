@@ -234,14 +234,21 @@ Session::Session(Store& InStore, Host InHost, User InUser, Device InDevice)
 		else if (S)
 		{
 			// The sign on the device has another name, so say why.
-			Say(S->Name + " is for members only. This is " + Host_.SystemName + ".", true);
+			Say(F("{0} is for members only. This is {1}.", {S->Name, Host_.SystemName}), true);
 		}
 		else if (Host_.UserGroup.Leader && Host_.UserGroup.Key == Device_.HomeGroup)
 		{
-			Say("The " + Host_.UserGroup.Name + " have no board yet. Press R to start one.");
+			Say(F("The {0} have no board yet. Press R to start one.", {Host_.UserGroup.Name}));
 		}
 	}
 	Connect(System_);
+	if (Host_.Languages)
+	{
+		const std::string Own = Store_.Language(User_.Id);
+		const std::string& Code = Own.empty() ? Host_.GameLanguage : Own;
+		const auto Found = std::find_if(Host_.Languages->begin(), Host_.Languages->end(), [&Code](const Language& L) { return L.Code == Code; });
+		Language_ = Found == Host_.Languages->end() ? nullptr : &*Found;
+	}
 	if (!ShowUnseen())
 	{
 		ShowNewsFirst();
@@ -262,6 +269,16 @@ void Session::ShowNewsFirst()
 		View_ = View::News;
 		NewsFirst_ = true;
 	}
+}
+
+std::string Session::T(const std::string& Text) const
+{
+	return Language_ ? Language_->Get(Text) : Text;
+}
+
+std::string Session::F(const std::string& Text, const std::vector<std::string>& Values) const
+{
+	return FillIn(T(Text), Values);
 }
 
 bool Session::ShowUnseen()
@@ -337,7 +354,7 @@ bool Session::Need(int Right)
 	{
 		return true;
 	}
-	Say("You don't have the right to do that. Ask your leader.", true);
+	Say(T("You don't have the right to do that. Ask your leader."), true);
 	return false;
 }
 
@@ -346,11 +363,11 @@ std::string Session::RightsRefusal(int Right)
 	const int Mine = OwnRights();
 	if (!Own_ || !Has(Own_->Id, right::Members))
 	{
-		return "You don't have the right to do that. Ask your leader.";
+		return T("You don't have the right to do that. Ask your leader.");
 	}
 	if (Member_.Who.Id == User_.Id)
 	{
-		return Host_.UserGroup.Leader ? "You lead, so you have every right." : "You can't change your own rights.";
+		return Host_.UserGroup.Leader ? T("You lead, so you have every right.") : T("You can't change your own rights.");
 	}
 	if (Host_.UserGroup.Leader)
 	{
@@ -359,9 +376,9 @@ std::string Session::RightsRefusal(int Right)
 	// As they are now, not when the list was made.
 	if (Member_.Leader || Right == right::Members || (Store_.Rights(Own_->Id, Member_.Who.Id) & right::Members) != 0)
 	{
-		return "Only the leader can change that.";
+		return T("Only the leader can change that.");
 	}
-	return (Mine & Right) != 0 ? std::string() : "You can only give rights that you have.";
+	return (Mine & Right) != 0 ? std::string() : T("You can only give rights that you have.");
 }
 
 std::optional<System> Session::OwnSystem()
@@ -373,8 +390,7 @@ void Session::Connect(const System& S)
 {
 	System_ = S;
 	SawOwn_ = SawOwn_ || IsMember(S);
-	Banner_ = "CONNECT " + (Device_.Baud > 0 ? std::to_string(Device_.Baud) + " " : std::string()) + "- " +
-			  (S.Id == kMainSystem ? Host_.SystemName : S.Name + " @" + std::to_string(S.Id));
+	Banner_ = F("CONNECT {0}- {1}", {(Device_.Baud > 0 ? std::to_string(Device_.Baud) + " " : std::string()), (S.Id == kMainSystem ? Host_.SystemName : S.Name + " @" + std::to_string(S.Id))});
 	BoardIndex_ = 0;
 	ItemIndex_ = 0;
 	Open(View::Main);
@@ -464,7 +480,7 @@ void Session::Key(char32_t K)
 	}
 	if (K == key::WordStar || K == key::Modern)
 	{
-		Say(K == key::WordStar ? "WordStar keys. F3 changes back." : "Modern keys: Ctrl+C, X, V, Z and A. F3 changes back.");
+		Say(K == key::WordStar ? T("WordStar keys. F3 changes back.") : T("Modern keys: Ctrl+C, X, V, Z and A. F3 changes back."));
 		Draw();
 		return;
 	}
@@ -482,7 +498,7 @@ void Session::Key(char32_t K)
 		{
 			Home_ = MainSystem();
 			Connect(Home_);
-			Say("The other end closed the connection.", true);
+			Say(T("The other end closed the connection."), true);
 			Draw();
 			return;
 		}
@@ -694,47 +710,53 @@ std::vector<Session::MenuItem> Session::Menu()
 	{
 		Unread += B.Unread;
 	}
-	std::vector<MenuItem> Items{{U'b', "Message boards", Unread}};
+	std::vector<MenuItem> Items{{U'b', T("Message boards"), Unread}};
 	if (Device_.HasMail)
 	{
-		Items.push_back({U'm', "Private mail", Store_.UnreadMail(User_.Id)});
+		Items.push_back({U'm', T("Private mail"), Store_.UnreadMail(User_.Id)});
 	}
 	if (Host_.GroupSystems && Device_.HasNetwork)
 	{
-		Items.push_back({U'n', "Network", 0});
+		Items.push_back({U'n', T("Network"), 0});
 		const std::vector<MoveItem> Waiting = Moves(false);
 		const auto Count = [&Waiting](MoveItem::What Kind) { return static_cast<int>(std::count_if(Waiting.begin(), Waiting.end(), [Kind](const MoveItem& M) { return M.Kind == Kind; })); };
 		const int New = Count(MoveItem::What::TakeOver) + Count(MoveItem::What::Bring);
 		if (New > 0 || (Host_.UserGroup.Leader && !Host_.UserGroup.Key.empty()) || (OwnRights() & (right::Boards | right::Settings | right::Members)) != 0)
 		{
-			Items.push_back({U'r', "Run the " + Host_.UserGroup.Name + " board", New});
+			Items.push_back({U'r', F("Run the {0} board", {Host_.UserGroup.Name}), New});
 		}
 	}
 	if (const int Mine = Level(); Mine >= level::Moderator)
 	{
-		Items.push_back({U's', Mine >= level::Sysop ? "Sysop menu" : "Moderate", Store_.ReportCount()});
-		Items.push_back({U'e', "Look of the terminals", 0});
+		Items.push_back({U's', Mine >= level::Sysop ? T("Sysop menu") : T("Moderate"), Store_.ReportCount()});
+		Items.push_back({U'e', T("Look of the terminals"), 0});
 	}
 	if (Host_.MaxEvents > 0)
 	{
-		Items.push_back({U'c', "Calendar", 0});
+		Items.push_back({U'c', T("Calendar"), 0});
 	}
 	if (Device_.HasTrade && Host_.MaxOffers > 0)
 	{
-		Items.push_back({U't', "Trade board", 0});
+		Items.push_back({U't', T("Trade board"), 0});
 	}
-	Items.push_back({U'w', "What's new", 0});
+	Items.push_back({U'w', T("What's new"), 0});
 	if (Level() >= level::Moderator || !Store_.Announcements().empty())
 	{
-		Items.push_back({U'a', "Announcements", 0});
+		Items.push_back({U'a', T("Announcements"), 0});
 	}
-	Items.push_back({U'i', Store_.IsSilent(User_.Id) ? "Silent mode: on" : "Silent mode: off", 0});
-	Items.push_back({U'o', "Who is online", 0});
+	if (Host_.Languages && !Host_.Languages->empty())
+	{
+		// In English too, so that it can be found again.
+		const std::string Name = Language_ ? Language_->Name : "English";
+		Items.push_back({U'l', T("Language") == "Language" ? "Language: " + Name : T("Language") + " (Language): " + Name, 0});
+	}
+	Items.push_back({U'i', Store_.IsSilent(User_.Id) ? T("Silent mode: on") : T("Silent mode: off"), 0});
+	Items.push_back({U'o', T("Who is online"), 0});
 	if (System_.Id != Home_.Id)
 	{
-		Items.push_back({U'h', "Hang up", 0});
+		Items.push_back({U'h', T("Hang up"), 0});
 	}
-	Items.push_back({U'q', "Log off", 0});
+	Items.push_back({U'q', T("Log off"), 0});
 	return Items;
 }
 
@@ -781,11 +803,22 @@ void Session::KeyMain(char32_t K)
 		OfferFilter_.clear();
 		Open(View::Trade);
 		break;
+	case U'l':
+		if (Host_.Languages && !Host_.Languages->empty())
+		{
+			// Each press is the next one, with English after the last.
+			const std::vector<Language>& All = *Host_.Languages;
+			const size_t Next = Language_ ? static_cast<size_t>(Language_ - All.data()) + 1 : 0;
+			Language_ = Next < All.size() ? &All[Next] : nullptr;
+			Store_.SetLanguage(User_.Id, Language_ ? Language_->Code : "en");
+			Say(T("The screens are in this language now."));
+		}
+		break;
 	case U'i':
 	{
 		const bool bSilent = !Store_.IsSilent(User_.Id);
 		Store_.SetSilent(User_.Id, bSilent);
-		Say(bSilent ? "No light or sound for new messages." : "A light and a sound for new messages.");
+		Say(bSilent ? T("No light or sound for new messages.") : T("A light and a sound for new messages."));
 		break;
 	}
 	case U'o': Open(View::Online); break;
@@ -806,7 +839,7 @@ void Session::KeyMain(char32_t K)
 		break;
 	case U'h':
 		Connect(Home_);
-		Say("Disconnected.");
+		Say(T("Disconnected."));
 		break;
 	default: Closed_ = true; break;
 	}
@@ -829,7 +862,7 @@ void Session::FindNews()
 		}
 		if (Unread > kEach)
 		{
-			News_.push_back({What::Mailbox, "and " + std::to_string(Unread - kEach) + " more"});
+			News_.push_back({What::Mailbox, F("and {0} more", {std::to_string(Unread - kEach)})});
 		}
 	}
 	const auto Own = Host_.GroupSystems && !Host_.UserGroup.Key.empty() ? Store_.SystemOfGroup(Host_.UserGroup.Key) : std::nullopt;
@@ -846,7 +879,7 @@ void Session::FindNews()
 		{
 			if (E.StartsAt > Now && E.StartsAt <= Now + 86400 && ++Soon <= kEach)
 			{
-				News_.push_back({What::Event, "In " + HowLong(E.StartsAt - Now) + ": " + E.Title, E.Id});
+				News_.push_back({What::Event, F("In {0}: {1}", {HowLong(E.StartsAt - Now), E.Title}), E.Id});
 			}
 		}
 	}
@@ -854,7 +887,7 @@ void Session::FindNews()
 	{
 		if (const int Reports = Store_.ReportCount(); Reports > 0)
 		{
-			News_.push_back({What::Reports, std::to_string(Reports) + " to settle"});
+			News_.push_back({What::Reports, F("{0} to settle", {std::to_string(Reports)})});
 		}
 	}
 	if (Host_.GroupSystems && Device_.HasNetwork)
@@ -863,7 +896,7 @@ void Session::FindNews()
 		const auto Offered = std::count_if(Waiting.begin(), Waiting.end(), [](const MoveItem& M) { return M.Kind == MoveItem::What::TakeOver || M.Kind == MoveItem::What::Bring; });
 		if (Offered > 0)
 		{
-			News_.push_back({What::Offered, Offered == 1 ? "A board for your group" : std::to_string(Offered) + " boards for your group"});
+			News_.push_back({What::Offered, Offered == 1 ? T("A board for your group") : F("{0} boards for your group", {std::to_string(Offered)})});
 		}
 	}
 	size_t Polls = 0;
@@ -881,7 +914,7 @@ void Session::FindNews()
 	{
 		if (B.Unread > 0)
 		{
-			News_.push_back({What::Board, B.Name + ": " + std::to_string(B.Unread) + " new", 0, B.Id});
+			News_.push_back({What::Board, F("{0}: {1} new", {B.Name, std::to_string(B.Unread)}), 0, B.Id});
 		}
 	}
 	if (Own && Own->Id != System_.Id && Device_.HasNetwork)
@@ -894,7 +927,7 @@ void Session::FindNews()
 		}
 		if (Unread > 0)
 		{
-			News_.push_back({What::Own, Own->Name + ": " + std::to_string(Unread) + " new", Own->Id});
+			News_.push_back({What::Own, F("{0}: {1} new", {Own->Name, std::to_string(Unread)}), Own->Id});
 		}
 	}
 }
@@ -941,7 +974,7 @@ void Session::OpenNews(const NewsItem& Item)
 		const auto Found = std::find_if(Events_.begin(), Events_.end(), [&Item](const Event& E) { return E.Id == Item.Id; });
 		if (Found == Events_.end())
 		{
-			Say("That event is off the calendar.", true);
+			Say(T("That event is off the calendar."), true);
 			break;
 		}
 		Selected_ = EventIndex_ = static_cast<int>(Found - Events_.begin());
@@ -965,7 +998,7 @@ void Session::OpenNews(const NewsItem& Item)
 		}
 		else
 		{
-			Say("No answer.", true);
+			Say(T("No answer."), true);
 		}
 		break;
 	case What::Poll:
@@ -984,7 +1017,7 @@ bool Session::GoToBoard(int64_t BoardId)
 	const auto Found = std::find_if(Boards_.begin(), Boards_.end(), [BoardId](const Board& B) { return B.Id == BoardId; });
 	if (Found == Boards_.end())
 	{
-		Say("That board is no longer here.", true);
+		Say(T("That board is no longer here."), true);
 		return false;
 	}
 	BoardIndex_ = static_cast<int>(Found - Boards_.begin());
@@ -1000,7 +1033,7 @@ bool Session::OpenById(View List, int64_t Id)
 	const auto Found = std::find_if(Items_.begin(), Items_.end(), [Id](const Message& M) { return M.Id == Id; });
 	if (Found == Items_.end())
 	{
-		Say("That message has been deleted.", true);
+		Say(T("That message has been deleted."), true);
 		return false;
 	}
 	OpenItem(static_cast<int>(Found - Items_.begin()));
@@ -1068,7 +1101,7 @@ void Session::KeyAnnounce(char32_t K)
 	if (K != key::Enter && K != key::Escape && K != U' ')
 	{
 		// Not any key, as they may have been typing when it came up.
-		Say("Press Enter when you have read it.");
+		Say(T("Press Enter when you have read it."));
 		return;
 	}
 	Store_.SetSeenAnnouncement(User_.Id, Announcement_.Id);
@@ -1082,10 +1115,10 @@ void Session::KeyAnnounce(char32_t K)
 
 void Session::DrawAnnounce()
 {
-	Screen_.Put(1, 1, AnnounceFirst_ ? Banner_ : "Announcements", AnnounceFirst_ ? Attr(color::LightGreen) : kLabel);
-	Screen_.Put(1, 2, "To all players, " + Host_.FormatTime(Announcement_.PostedAt), kNew);
+	Screen_.Put(1, 1, AnnounceFirst_ ? Banner_ : T("Announcements"), AnnounceFirst_ ? Attr(color::LightGreen) : kLabel);
+	Screen_.Put(1, 2, F("To all players, {0}", {Host_.FormatTime(Announcement_.PostedAt)}), kNew);
 	DrawMessage(Decode(Announcement_.Text));
-	Help_ = AnnounceFirst_ ? "Enter:Go on" : "Q:Back";
+	Help_ = AnnounceFirst_ ? T("Enter:Go on") : T("Q:Back");
 }
 
 void Session::KeyAnnouncements(char32_t K)
@@ -1132,7 +1165,7 @@ void Session::KeyAnnouncements(char32_t K)
 		if (!DeleteArmed_)
 		{
 			DeleteArmed_ = true;
-			Say("Press D again to take it back.");
+			Say(T("Press D again to take it back."));
 			break;
 		}
 		{
@@ -1142,7 +1175,7 @@ void Session::KeyAnnouncements(char32_t K)
 				Log("took back an announcement");
 			}
 			Open(View::Announcements);
-			Say(bDeleted ? "Taken back." : "Unable to take it back.", !bDeleted);
+			Say(bDeleted ? T("Taken back.") : T("Unable to take it back."), !bDeleted);
 		}
 		break;
 	default: break;
@@ -1154,10 +1187,10 @@ void Session::DrawAnnouncements()
 	const bool bStaff = Level() >= level::Moderator;
 	const bool bWide = Screen_.Columns() >= 60;
 	const int Count = static_cast<int>(Announcements_.size());
-	Screen_.Put(1, 1, "Announcements", kLabel);
+	Screen_.Put(1, 1, T("Announcements"), kLabel);
 	if (Count == 0)
 	{
-		Screen_.Put(2, FirstRow() + 1, "There are none now.", kNormal);
+		Screen_.Put(2, FirstRow() + 1, T("There are none now."), kNormal);
 	}
 	const int Top = ListTop(Selected_, Count);
 	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
@@ -1179,7 +1212,7 @@ void Session::DrawAnnouncements()
 		}
 		Screen_.Put(X, Y, Text.substr(0, Text.find(U'\n')), bSelected ? kSelected : kBright);
 	}
-	Help_ = std::string(Count > 0 ? "Enter:Read  " : "") + (bStaff ? Count > 0 ? "A:Write one  D:Take back  " : "A:Write one  " : "") + "Q:Back";
+	Help_ = F("{0}{1}Q:Back", {std::string(Count > 0 ? T("Enter:Read  ") : ""), (bStaff ? Count > 0 ? T("A:Write one  D:Take back  ") : T("A:Write one  ") : "")});
 }
 
 void Session::StartFind()
@@ -1193,7 +1226,7 @@ void Session::FindEntered(const std::string& Text)
 {
 	if (Decode(Text).size() < 2)
 	{
-		Say("Type two letters or more.", true);
+		Say(T("Type two letters or more."), true);
 		return;
 	}
 	std::vector<int64_t> Ids;
@@ -1207,7 +1240,7 @@ void Session::FindEntered(const std::string& Text)
 		}
 		if (Ids.empty())
 		{
-			Say("There are no boards here.", true);
+			Say(T("There are no boards here."), true);
 			return;
 		}
 		// The list they came from may be of a board that is gone.
@@ -1258,10 +1291,10 @@ void Session::DrawFound()
 	const bool bMail = FindBack_ == View::Mailbox;
 	const int W = Screen_.Columns();
 	const int Count = static_cast<int>(Found_.size());
-	Screen_.Put(1, 1, (static_cast<size_t>(Count) >= kMaxFound ? "The newest " + std::to_string(Count) : std::to_string(Count)) + " with: " + FindText_, kLabel);
+	Screen_.Put(1, 1, F("{0} with: {1}", {(static_cast<size_t>(Count) >= kMaxFound ? F("The newest {0}", {std::to_string(Count)}) : std::to_string(Count)), FindText_}), kLabel);
 	if (Count == 0)
 	{
-		Screen_.Put(2, FirstRow() + 1, "Nothing was found.", kNormal);
+		Screen_.Put(2, FirstRow() + 1, T("Nothing was found."), kNormal);
 	}
 	const int Top = ListTop(Selected_, Count);
 	const int AuthorWidth = W >= 60 ? 20 : 11;
@@ -1284,7 +1317,7 @@ void Session::DrawFound()
 			Screen_.Put(PlaceX, Y, bMail || B == Boards_.end() ? Host_.FormatTime(Item.PostedAt) : B->Name, bSelected ? kSelected : kDim, 16);
 		}
 	}
-	Help_ = std::string(Count > 0 ? "Enter:Read  " : "") + "F:Find something else  Q:Back";
+	Help_ = F("{0}F:Find something else  Q:Back", {std::string(Count > 0 ? T("Enter:Read  ") : "")});
 }
 
 void Session::DrawNews()
@@ -1292,10 +1325,10 @@ void Session::DrawNews()
 	// As in NewsItem::What.
 	static constexpr const char* Names[] = {"Mail", "", "Event", "Poll", "Board", "Yours", "Reports", "Offer"};
 	const int Count = static_cast<int>(News_.size());
-	Screen_.Put(1, 1, NewsFirst_ ? Banner_ : "What's new", NewsFirst_ ? Attr(color::LightGreen) : kLabel);
+	Screen_.Put(1, 1, NewsFirst_ ? Banner_ : T("What's new"), NewsFirst_ ? Attr(color::LightGreen) : kLabel);
 	if (Count == 0)
 	{
-		Screen_.Put(2, FirstRow() + 1, "Nothing is new.", kNormal);
+		Screen_.Put(2, FirstRow() + 1, T("Nothing is new."), kNormal);
 	}
 	const int Top = ListTop(Selected_, Count);
 	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
@@ -1307,10 +1340,10 @@ void Session::DrawNews()
 		{
 			Screen_.Fill(Y, kSelected);
 		}
-		Screen_.Put(1, Y, Names[static_cast<size_t>(Item.Kind)], bSelected ? kSelected : kLabel);
+		Screen_.Put(1, Y, T(Names[static_cast<size_t>(Item.Kind)]), bSelected ? kSelected : kLabel);
 		Screen_.Put(10, Y, Item.Text, bSelected ? kSelected : kBright);
 	}
-	Help_ = std::string(Count > 0 ? "Enter:Open  " : "") + (NewsFirst_ ? "Esc:Main menu  Q:Log off" : "Q:Back");
+	Help_ = std::string(Count > 0 ? T("Enter:Open  ") : "") + (NewsFirst_ ? T("Esc:Main menu  Q:Log off") : T("Q:Back"));
 }
 
 void Session::KeyNetwork(char32_t K)
@@ -1328,7 +1361,7 @@ void Session::KeyNetwork(char32_t K)
 		const auto S = Store_.GetSystem(Systems_[static_cast<size_t>(Selected_)].Id);
 		if (!S || S->Id == kMainSystem)
 		{
-			Say(S ? "That is the server's own." : "It is gone.", true);
+			Say(S ? T("That is the server's own.") : T("It is gone."), true);
 			return;
 		}
 		Report Item;
@@ -1349,7 +1382,7 @@ void Session::KeyNetwork(char32_t K)
 		const auto S = Id == kMainSystem ? std::optional<System>(MainSystem()) : Store_.GetSystem(Id);
 		if (!S || !CanEnter(*S))
 		{
-			Say(S ? "That board is for members only." : "No answer.", true);
+			Say(S ? T("That board is for members only.") : T("No answer."), true);
 			return;
 		}
 		Connect(*S);
@@ -1395,7 +1428,7 @@ void Session::KeyManage(char32_t K)
 		{
 			const bool bOn = !Store_.LogReports(Own_->Id);
 			Store_.SetLogReports(Own_->Id, bOn);
-			Say(bOn ? "Each day there is a post about what happened." : "No more posts about each day.");
+			Say(bOn ? T("Each day there is a post about what happened.") : T("No more posts about each day."));
 		}
 		return;
 	}
@@ -1404,7 +1437,7 @@ void Session::KeyManage(char32_t K)
 		static const int Rights[kManageRows] = {right::Settings, right::Settings, right::Boards, right::Boards, right::Members, right::Settings, right::Boards};
 		if (K == key::Enter && Selected_ == 6 && !Host_.UserGroup.Leader)
 		{
-			Say("Only the leader can do that.", true);
+			Say(T("Only the leader can do that."), true);
 			return;
 		}
 		if (K != key::Enter || !Need(Rights[Selected_]))
@@ -1426,7 +1459,7 @@ void Session::KeyManage(char32_t K)
 			// The one for the log doesn't count.
 			if (std::count_if(OwnBoards_.begin(), OwnBoards_.end(), [](const Board& B) { return !B.MembersOnly; }) >= Host_.MaxGroupBoards)
 			{
-				Say("You have as many boards as you can.", true);
+				Say(T("You have as many boards as you can."), true);
 				return;
 			}
 			NameText_.clear();
@@ -1459,12 +1492,12 @@ void Session::KeyManage(char32_t K)
 	case U's':
 		if (B.MembersOnly)
 		{
-			Say("That one is only for members.", true);
+			Say(T("That one is only for members."), true);
 			return;
 		}
 		Store_.UpdateBoard(B.Id, !B.Shared, B.ReadOnly);
 		Open(View::Manage);
-		Say(B.Shared ? "Other boards can no longer carry it." : "Any board on the network can carry it now.");
+		Say(B.Shared ? T("Other boards can no longer carry it.") : T("Any board on the network can carry it now."));
 		break;
 	case U'r':
 		Store_.UpdateBoard(B.Id, B.Shared, !B.ReadOnly);
@@ -1474,12 +1507,12 @@ void Session::KeyManage(char32_t K)
 		if (!DeleteArmed_)
 		{
 			DeleteArmed_ = true;
-			Say("Press D again to delete it and its messages for good.");
+			Say(T("Press D again to delete it and its messages for good."));
 			return;
 		}
 		Store_.DeleteBoard(B.Id);
 		Open(View::Manage);
-		Say("Deleted.");
+		Say(T("Deleted."));
 		break;
 	default: break;
 	}
@@ -1555,7 +1588,7 @@ void Session::KeyLook(char32_t K)
 	}
 	if (!GetLook())
 	{
-		Say("You don't have the right to do that. Ask your leader.", true);
+		Say(T("You don't have the right to do that. Ask your leader."), true);
 		return;
 	}
 	if (Selected_ == 2)
@@ -1605,7 +1638,7 @@ void Session::KeyMemberRights(char32_t K)
 		// Someone else may have changed the others meanwhile.
 		Member_.Rights = Store_.Rights(Own_->Id, Member_.Who.Id) ^ Right;
 		Store_.SetRights(Own_->Id, Member_.Who.Id, Member_.Rights);
-		Say((Member_.Rights & Right) != 0 ? "Given. It works at once." : "Taken away.");
+		Say((Member_.Rights & Right) != 0 ? T("Given. It works at once.") : T("Taken away."));
 	}
 }
 
@@ -1624,7 +1657,7 @@ void Session::NameEntered(const std::string& Name)
 			Log((RenameId_ != 0 ? "renamed a board to " : "added the board ") + Name);
 		}
 		Open(View::ServerBoards);
-		Say(!bOk ? "Unable to do that." : RenameId_ != 0 ? "Renamed." : "Added.", !bOk);
+		Say(!bOk ? T("Unable to do that.") : RenameId_ != 0 ? T("Renamed.") : T("Added."), !bOk);
 		return;
 	}
 	if (Own_ && !Need(View_ == View::BoardName ? right::Boards : right::Settings))
@@ -1633,14 +1666,14 @@ void Session::NameEntered(const std::string& Name)
 	}
 	if (!Own_ && !Host_.UserGroup.Leader)
 	{
-		Say("Only the leader can start a board.", true);
+		Say(T("Only the leader can start a board."), true);
 		return;
 	}
 	if (View_ == View::BoardName)
 	{
 		const bool bAdded = Own_ && Store_.AddBoard(Own_->Id, Name) != 0;
 		Open(View::Manage);
-		Say(bAdded ? "Added." : "Unable to add it.", !bAdded);
+		Say(bAdded ? T("Added.") : T("Unable to add it."), !bAdded);
 		return;
 	}
 	// Ask again, in case the group's board was started or deleted meanwhile.
@@ -1651,17 +1684,17 @@ void Session::NameEntered(const std::string& Name)
 		const int64_t Id = Store_.CreateSystem(Host_.UserGroup.Key, Name);
 		if (Id != 0)
 		{
-			Store_.AddBoard(Id, "General");
+			Store_.AddBoard(Id, T("General"));
 		}
 		Own_ = OwnSystem();
 	}
 	if (!Own_ || (!bNew && !Store_.UpdateSystem(Own_->Id, Name, Own_->Access)))
 	{
-		Say("Another board has that name.", true);
+		Say(T("Another board has that name."), true);
 		return;
 	}
 	Open(View::Manage);
-	Say(bNew ? "Your board is on the network, for members only." : "Renamed.");
+	Say(bNew ? T("Your board is on the network, for members only.") : T("Renamed."));
 }
 
 void Session::KeyBoards(char32_t K)
@@ -1695,7 +1728,7 @@ void Session::KeyBoards(char32_t K)
 		}
 		if (!Has(System_.Id, right::Boards))
 		{
-			Say(System_.Id == kMainSystem ? "The server's owner sets up these boards." : "You can't add boards here.", true);
+			Say(System_.Id == kMainSystem ? T("The server's owner sets up these boards.") : T("You can't add boards here."), true);
 			return;
 		}
 		// The same as from the screen for running it.
@@ -1736,7 +1769,7 @@ void Session::KeyMessages(char32_t K)
 				return;
 			}
 		}
-		Say("Nothing new.");
+		Say(T("Nothing new."));
 	}
 	else if (Lower(K) == (bMail ? U'w' : U'p'))
 	{
@@ -1761,14 +1794,14 @@ void Session::OpenItem(int Index)
 	if (!bMail && !FreshBoard())
 	{
 		Open(View::Boards);
-		Say("That board is no longer here.", true);
+		Say(T("That board is no longer here."), true);
 		return;
 	}
 	const int64_t Id = Items_[static_cast<size_t>(Index)].Id;
 	auto Found = bMail ? Store_.ReadMail(User_.Id, Id) : Store_.Read(User_.Id, Id);
 	if (!Found)
 	{
-		Say("That message has been deleted.", true);
+		Say(T("That message has been deleted."), true);
 		return;
 	}
 	Current_ = std::move(*Found);
@@ -1799,16 +1832,16 @@ void Session::KeyRead(char32_t K)
 	case U'q': Open(FromFound_ ? View::Found : ListView); return;
 	case key::Right:
 	case U'n':
-		if (const int Next = After(ItemIndex_); Next >= 0) { OpenItem(Next); } else { Say("That was the top of the list."); }
+		if (const int Next = After(ItemIndex_); Next >= 0) { OpenItem(Next); } else { Say(T("That was the top of the list.")); }
 		return;
 	case key::Left:
 	case U'p':
-		if (const int Last = Before(ItemIndex_); Last >= 0) { OpenItem(Last); } else { Say("That was the end of the list."); }
+		if (const int Last = Before(ItemIndex_); Last >= 0) { OpenItem(Last); } else { Say(T("That was the end of the list.")); }
 		return;
 	case key::Copy:
 		// Without the colors, as it is most likely for another program.
 		Copied_ = Encode(ReadCodes(Decode(Current_.Body), false).Text);
-		Say("Copied the whole message.");
+		Say(T("Copied the whole message."));
 		return;
 	case U'r':
 	case U'm':
@@ -1819,7 +1852,7 @@ void Session::KeyRead(char32_t K)
 		if (Lower(K) == U'm' && Store_.FindUsers("#" + std::to_string(Current_.AuthorId)).empty())
 		{
 			// The log writes, but doesn't read.
-			Say("There is nobody to write to.", true);
+			Say(T("There is nobody to write to."), true);
 			return;
 		}
 		{
@@ -1833,36 +1866,36 @@ void Session::KeyRead(char32_t K)
 	case U'b':
 		if (bMine)
 		{
-			Say("You can't block yourself.", true);
+			Say(T("You can't block yourself."), true);
 			return;
 		}
 		{
 			const bool bBlock = !Store_.IsBlocked(User_.Id, Current_.AuthorId);
 			Store_.SetBlocked(User_.Id, Current_.AuthorId, bBlock);
-			Say(Current_.Author + (bBlock ? " is blocked. Press B again to undo." : " is no longer blocked."));
+			Say(bBlock ? F("{0} is blocked. Press B again to undo.", {Current_.Author}) : F("{0} is no longer blocked.", {Current_.Author}));
 		}
 		return;
 	case U'k':
 		if (!bMail && !CanDelete(Boards_[static_cast<size_t>(BoardIndex_)]))
 		{
-			Say("Only moderators can pin messages.", true);
+			Say(T("Only moderators can pin messages."), true);
 			return;
 		}
 		{
 			const bool bKeep = !Current_.Kept;
 			if (!(bMail ? Store_.SetSaved(User_.Id, Current_.Id, bKeep) : Store_.SetPinned(Current_.Id, bKeep)))
 			{
-				Say("Unable to change it.", true);
+				Say(T("Unable to change it."), true);
 				return;
 			}
 			Current_.Kept = bKeep;
-			Say(bMail ? (bKeep ? "Saved. It won't be dropped for age." : "No longer saved.") : bKeep ? "Pinned to the top of the board." : "No longer pinned.");
+			Say(bMail ? (bKeep ? T("Saved. It won't be dropped for age.") : T("No longer saved.")) : bKeep ? T("Pinned to the top of the board.") : T("No longer pinned."));
 		}
 		return;
 	case U'!':
 		if (bMine)
 		{
-			Say("You wrote this yourself.", true);
+			Say(T("You wrote this yourself."), true);
 			return;
 		}
 		{
@@ -1880,7 +1913,7 @@ void Session::KeyRead(char32_t K)
 	case U'd':
 		if (!bMail && !bMine && !CanDelete(Boards_[static_cast<size_t>(BoardIndex_)]))
 		{
-			Say("You can only delete your own messages.", true);
+			Say(T("You can only delete your own messages."), true);
 		}
 		else if (const std::string Refusal = bMail || bMine || Has(Boards_[static_cast<size_t>(BoardIndex_)].SystemId, right::Moderate) ? std::string() : StaffRefusal(Current_.AuthorId); !Refusal.empty())
 		{
@@ -1889,7 +1922,7 @@ void Session::KeyRead(char32_t K)
 		else if (!DeleteArmed_)
 		{
 			DeleteArmed_ = true;
-			Say("Press D again to delete this for good.");
+			Say(T("Press D again to delete this for good."));
 			// Key() clears this after the next key.
 		}
 		else
@@ -1900,7 +1933,7 @@ void Session::KeyRead(char32_t K)
 				Log("deleted a post by " + NameOf(Current_.AuthorId, Current_.Author) + ": " + Current_.Subject);
 			}
 			Open(ListView);
-			Say(bDeleted ? "Deleted." : "Unable to delete it.", !bDeleted);
+			Say(bDeleted ? T("Deleted.") : T("Unable to delete it."), !bDeleted);
 		}
 		return;
 	default: return;
@@ -1909,20 +1942,20 @@ void Session::KeyRead(char32_t K)
 
 std::string Session::PostRefusal()
 {
-	if (const std::string Refusal = Host_.WriteRefusal(); !Refusal.empty())
+	if (const std::string Refusal = T(Host_.WriteRefusal()); !Refusal.empty())
 	{
 		return Refusal;
 	}
 	if (const auto B = FreshBoard(); !B || !CanPost(*B))
 	{
-		return "You can no longer post here.";
+		return T("You can no longer post here.");
 	}
 	if (!IsStaff() && Host_.MaxGroupPostsPerHour > 0)
 	{
 		const auto Hosts = Store_.GetSystem(Boards_[static_cast<size_t>(BoardIndex_)].SystemId);
 		if (!(Hosts && IsMember(*Hosts)) && Store_.RecentPosts(User_.Id, Host_.UserGroup.Key) >= Host_.MaxGroupPostsPerHour)
 		{
-			return Host_.UserGroup.Key.empty() ? "You have posted a lot. Try again later." : "The " + Host_.UserGroup.Name + " have posted a lot. Try again later.";
+			return Host_.UserGroup.Key.empty() ? T("You have posted a lot. Try again later.") : F("The {0} have posted a lot. Try again later.", {Host_.UserGroup.Name});
 		}
 	}
 	return std::string();
@@ -1932,7 +1965,7 @@ void Session::StartPoll()
 {
 	if (const auto B = FreshBoard(); !B || !CanPost(*B))
 	{
-		Say(!B ? "That board is no longer here." : B->ReadOnly ? "Only moderators can post here." : "Visitors can only read here.", true);
+		Say(!B ? T("That board is no longer here.") : B->ReadOnly ? T("Only moderators can post here.") : T("Visitors can only read here."), true);
 		return;
 	}
 	if (const std::string Refusal = MutedRefusal(); !Refusal.empty())
@@ -1952,7 +1985,7 @@ void Session::PollEntered(const std::string& Text)
 	{
 		if (Clean.empty())
 		{
-			Say("Type a question.", true);
+			Say(T("Type a question."), true);
 			return;
 		}
 		SubjectText_ = Decode("Poll: " + Clean).substr(0, static_cast<size_t>(Host_.MaxSubject));
@@ -1964,7 +1997,7 @@ void Session::PollEntered(const std::string& Text)
 	{
 		if (std::find(NewChoices_.begin(), NewChoices_.end(), Clean) != NewChoices_.end())
 		{
-			Say("You have that one already.", true);
+			Say(T("You have that one already."), true);
 			return;
 		}
 		NewChoices_.push_back(Clean);
@@ -1973,7 +2006,7 @@ void Session::PollEntered(const std::string& Text)
 	}
 	if (NewChoices_.size() < 2)
 	{
-		Say("A poll needs two choices or more.", true);
+		Say(T("A poll needs two choices or more."), true);
 		return;
 	}
 	// They can wait here, and press Enter again.
@@ -1993,12 +2026,12 @@ void Session::PollEntered(const std::string& Text)
 	const int64_t BoardId = Boards_[static_cast<size_t>(BoardIndex_)].Id;
 	if (!Store_.Post(User_.Id, BoardId, Encode(SubjectText_), Body, Host_.UserGroup.Key, NewChoices_))
 	{
-		Say("Unable to post that.", true);
+		Say(T("Unable to post that."), true);
 		return;
 	}
 	ItemIndex_ = 0;
 	Open(View::Messages);
-	Say("Posted. Open it to vote.");
+	Say(T("Posted. Open it to vote."));
 	Host_.Written(0, BoardId);
 }
 
@@ -2006,7 +2039,7 @@ void Session::Vote(int Choice)
 {
 	if (!CanVote())
 	{
-		Say("Visitors can't vote here.", true);
+		Say(T("Visitors can't vote here."), true);
 		return;
 	}
 	const bool bVoted = !Poll_->Ended && Store_.Vote(User_.Id, Current_.Id, Choice);
@@ -2014,7 +2047,7 @@ void Session::Vote(int Choice)
 	{
 		Poll_ = Now;
 	}
-	Say(bVoted ? "Voted. You can change it until it ends." : "This poll has ended.", !bVoted);
+	Say(bVoted ? T("Voted. You can change it until it ends.") : T("This poll has ended."), !bVoted);
 }
 
 void Session::DrawPoll()
@@ -2047,11 +2080,11 @@ void Session::DrawPoll()
 		}
 	}
 	++Y;
-	Screen_.Put(2, Y, (Total == 1 ? std::string("1 player has") : std::to_string(Total) + " players have") + " voted.", kNormal);
-	Screen_.Put(2, Y + 1, (Poll_->Ended ? "It ended " : "It ends ") + Host_.FormatTime(Poll_->EndsAt) + ".", kDim);
+	Screen_.Put(2, Y, Total == 1 ? T("1 player has voted.") : F("{0} players have voted.", {std::to_string(Total)}), kNormal);
+	Screen_.Put(2, Y + 1, Poll_->Ended ? F("It ended {0}.", {Host_.FormatTime(Poll_->EndsAt)}) : F("It ends {0}.", {Host_.FormatTime(Poll_->EndsAt)}), kDim);
 	if (Status_.empty() && !bShow)
 	{
-		Say("Press a number to vote, and see the results.");
+		Say(T("Press a number to vote, and see the results."));
 	}
 }
 
@@ -2100,7 +2133,7 @@ void Session::KeyCalendar(char32_t K)
 	case U'a':
 		if (const int64_t Id = CalendarToAdd(); Id == 0)
 		{
-			Say(System_.Id == kMainSystem ? "Only moderators can add events here." : "You don't have the right to add events here.", true);
+			Say(System_.Id == kMainSystem ? T("Only moderators can add events here.") : T("You don't have the right to add events here."), true);
 		}
 		else if (const std::string Refusal = MutedRefusal(); !Refusal.empty())
 		{
@@ -2129,7 +2162,7 @@ void Session::EventEntered(const std::string& Text)
 	{
 		if (Clean.empty())
 		{
-			Say("Type what it is, such as Boss fight.", true);
+			Say(T("Type what it is, such as Boss fight."), true);
 			return;
 		}
 		Event_.Title = Clean;
@@ -2143,7 +2176,7 @@ void Session::EventEntered(const std::string& Text)
 		const auto When = ReadTime(Text, Now);
 		if (!When || *When <= Now || *When > Now + 366 * 86400)
 		{
-			Say(!When ? "That isn't a time. Type it like the ones below." : *When <= Now ? "That has passed already." : "That is more than a year away.", true);
+			Say(!When ? T("That isn't a time. Type it like the ones below.") : *When <= Now ? T("That has passed already.") : T("That is more than a year away."), true);
 			return;
 		}
 		Event_.StartsAt = *When;
@@ -2153,8 +2186,8 @@ void Session::EventEntered(const std::string& Text)
 	}
 	// They can wait here, and press Enter again.
 	std::string Refusal = MutedRefusal();
-	Refusal = Refusal.empty() ? Host_.WriteRefusal() : Refusal;
-	Refusal = Refusal.empty() && CalendarToAdd() != Event_.SystemId ? "You can no longer add events there." : Refusal;
+	Refusal = Refusal.empty() ? T(Host_.WriteRefusal()) : Refusal;
+	Refusal = Refusal.empty() && CalendarToAdd() != Event_.SystemId ? T("You can no longer add events there.") : Refusal;
 	if (!Refusal.empty())
 	{
 		Say(Refusal, true);
@@ -2163,7 +2196,7 @@ void Session::EventEntered(const std::string& Text)
 	const bool bAdded = Store_.AddEvent(User_.Id, Event_.SystemId, Event_.Title, Clean, Event_.StartsAt);
 	EventIndex_ = 0;
 	Open(View::Calendar);
-	Say(bAdded ? "It is on the calendar." : "That calendar is full. Take an event off it first.", !bAdded);
+	Say(bAdded ? T("It is on the calendar.") : T("That calendar is full. Take an event off it first."), !bAdded);
 	if (bAdded)
 	{
 		Host_.Written(0, 0);
@@ -2179,17 +2212,17 @@ void Session::KeyOneEvent(char32_t K)
 	case U'c':
 		if (!Store_.SetComing(User_.Id, Event_.Id, !Event_.Mine))
 		{
-			Say("That event is off the calendar.", true);
+			Say(T("That event is off the calendar."), true);
 			return;
 		}
 		Event_.Mine = !Event_.Mine;
 		Coming_ = Store_.Coming(Event_.Id);
-		Say(Event_.Mine ? "You are coming. You will be reminded." : "You are not coming.");
+		Say(Event_.Mine ? T("You are coming. You will be reminded.") : T("You are not coming."));
 		return;
 	case U'!':
 		if (Event_.By.Id == User_.Id)
 		{
-			Say("This is your own.", true);
+			Say(T("This is your own."), true);
 			return;
 		}
 		{
@@ -2207,12 +2240,12 @@ void Session::KeyOneEvent(char32_t K)
 	case U'd':
 		if (!CanRemove(Event_))
 		{
-			Say("You can only take off your own.", true);
+			Say(T("You can only take off your own."), true);
 		}
 		else if (!DeleteArmed_)
 		{
 			DeleteArmed_ = true;
-			Say("Press D again to take it off.");
+			Say(T("Press D again to take it off."));
 		}
 		else
 		{
@@ -2222,7 +2255,7 @@ void Session::KeyOneEvent(char32_t K)
 				Log("deleted an event by " + NameOf(Event_.By.Id, Event_.By.Name) + ": " + Event_.Title);
 			}
 			Open(View::Calendar);
-			Say(bDeleted ? "Taken off the calendar." : "Unable to take it off.", !bDeleted);
+			Say(bDeleted ? T("Taken off the calendar.") : T("Unable to take it off."), !bDeleted);
 		}
 		return;
 	default: return;
@@ -2235,10 +2268,10 @@ void Session::DrawCalendar()
 	const bool bWide = W >= 60;
 	const int Count = static_cast<int>(Events_.size());
 	const int64_t Now = Host_.Now();
-	Screen_.Put(1, 1, "Calendar", kLabel);
+	Screen_.Put(1, 1, T("Calendar"), kLabel);
 	if (Count == 0)
 	{
-		Screen_.Put(2, FirstRow() + 1, "Nothing is planned.", kNormal);
+		Screen_.Put(2, FirstRow() + 1, T("Nothing is planned."), kNormal);
 	}
 	const int Top = ListTop(Selected_, Count);
 	const int TitleX = bWide ? 33 : 14;
@@ -2255,7 +2288,7 @@ void Session::DrawCalendar()
 		}
 		Screen_.Put(1, Y, E.Mine ? "*" : " ", Color(kNew));
 		const bool bOn = E.StartsAt <= Now;
-		Screen_.Put(2, Y, bOn ? "now" : "in " + HowLong(E.StartsAt - Now), Color(bOn || E.StartsAt - Now <= kEventSoon ? kNew : kLabel), 12);
+		Screen_.Put(2, Y, bOn ? T("now") : F("in {0}", {HowLong(E.StartsAt - Now)}), Color(bOn || E.StartsAt - Now <= kEventSoon ? kNew : kLabel), 12);
 		if (bWide)
 		{
 			Screen_.Put(15, Y, Host_.FormatTime(E.StartsAt), Color(kDim), 17);
@@ -2263,14 +2296,14 @@ void Session::DrawCalendar()
 		}
 		Screen_.Put(TitleX, Y, E.Title, Color(kBright), HostX - TitleX - 1);
 	}
-	Help_ = std::string(Count > 0 ? "Enter:Open  " : "") + (CalendarToAdd() != 0 ? "A:Add an event  " : "") + "Q:Back";
+	Help_ = F("{0}{1}Q:Back", {std::string(Count > 0 ? T("Enter:Open  ") : ""), (CalendarToAdd() != 0 ? T("A:Add an event  ") : "")});
 }
 
 void Session::DrawOneEvent()
 {
 	const int W = Screen_.Columns();
 	const int64_t Left = Event_.StartsAt - Host_.Now();
-	Screen_.Put(1, 1, "Calendar of " + (Event_.SystemId == kMainSystem ? Host_.SystemName : Event_.SystemName), kLabel);
+	Screen_.Put(1, 1, F("Calendar of {0}", {(Event_.SystemId == kMainSystem ? Host_.SystemName : Event_.SystemName)}), kLabel);
 	int Y = FirstRow() + 1;
 	const auto Write = [&](const std::string& Text, uint8_t InAttr) {
 		const std::u32string All = Decode(Text);
@@ -2283,20 +2316,20 @@ void Session::DrawOneEvent()
 		}
 	};
 	Write(Event_.Title, kBright);
-	Write(Host_.FormatTime(Event_.StartsAt) + " UTC, " + (Left > 0 ? "in " + HowLong(Left) : "now"), kNew);
+	Write(F("{0} UTC, {1}", {Host_.FormatTime(Event_.StartsAt), (Left > 0 ? F("in {0}", {HowLong(Left)}) : T("now"))}), kNew);
 	if (!Event_.Place.empty())
 	{
 		Write(Event_.Place, kNormal);
 	}
-	Write("Added by " + NameAndNumber(Event_.By.Name, Event_.By.Id), kDim);
+	Write(F("Added by {0}", {NameAndNumber(Event_.By.Name, Event_.By.Id)}), kDim);
 	++Y;
 	std::string Names;
 	for (const User& U : Coming_)
 	{
 		Names += (Names.empty() ? "" : ", ") + U.Name;
 	}
-	Write(Coming_.empty() ? std::string("Nobody has said they are coming.") : "Coming (" + std::to_string(Coming_.size()) + "): " + Names, kNormal);
-	Help_ = std::string(Event_.Mine ? (W >= 60 ? "C:I'm not coming  " : "C:Not coming ") : (W >= 60 ? "C:I'm coming  " : "C:Coming ")) + (CanRemove(Event_) ? "D:Delete  " : "") + "!:Report  Q:Back";
+	Write(Coming_.empty() ? std::string(T("Nobody has said they are coming.")) : F("Coming ({0}): {1}", {std::to_string(Coming_.size()), Names}), kNormal);
+	Help_ = F("{0}{1}!:Report  Q:Back", {std::string(Event_.Mine ? (W >= 60 ? T("C:I'm not coming  ") : T("C:Not coming ")) : (W >= 60 ? T("C:I'm coming  ") : T("C:Coming "))), (CanRemove(Event_) ? T("D:Delete  ") : "")});
 }
 
 void Session::ListOffers()
@@ -2383,7 +2416,7 @@ void Session::TradeEntered(const std::string& Text)
 	{
 		if (Clean.empty())
 		{
-			Say("Type what it is, such as 50 metal.", true);
+			Say(T("Type what it is, such as 50 metal."), true);
 			return;
 		}
 		Offer_.Item = Clean;
@@ -2392,7 +2425,7 @@ void Session::TradeEntered(const std::string& Text)
 	}
 	// They can wait here, and press Enter again.
 	std::string Refusal = MutedRefusal();
-	Refusal = Refusal.empty() ? Host_.WriteRefusal() : Refusal;
+	Refusal = Refusal.empty() ? T(Host_.WriteRefusal()) : Refusal;
 	if (!Refusal.empty())
 	{
 		Say(Refusal, true);
@@ -2407,7 +2440,7 @@ void Session::TradeEntered(const std::string& Text)
 	}
 	OfferIndex_ = 0;
 	Open(View::Trade);
-	Say(bAdded ? "It is on the trade board." : "You can have " + std::to_string(Host_.MaxOffers) + " at a time. Take one down first.", !bAdded);
+	Say(bAdded ? T("It is on the trade board.") : F("You can have {0} at a time. Take one down first.", {std::to_string(Host_.MaxOffers)}), !bAdded);
 }
 
 void Session::KeyOneOffer(char32_t K)
@@ -2420,7 +2453,7 @@ void Session::KeyOneOffer(char32_t K)
 	case U'a':
 		if (bMine || !Device_.HasMail)
 		{
-			Say(bMine ? "This is your own." : "This device has no mail.", true);
+			Say(bMine ? T("This is your own.") : T("This device has no mail."), true);
 			return;
 		}
 		To_ = Offer_.By;
@@ -2430,7 +2463,7 @@ void Session::KeyOneOffer(char32_t K)
 	case U'!':
 		if (bMine)
 		{
-			Say("This is your own.", true);
+			Say(T("This is your own."), true);
 			return;
 		}
 		{
@@ -2446,14 +2479,14 @@ void Session::KeyOneOffer(char32_t K)
 		}
 		return;
 	case U'd':
-		if (const std::string Refusal = bMine ? std::string() : !IsStaff() ? std::string("You can only take down your own.") : StaffRefusal(Offer_.By.Id); !Refusal.empty())
+		if (const std::string Refusal = bMine ? std::string() : !IsStaff() ? std::string(T("You can only take down your own.")) : StaffRefusal(Offer_.By.Id); !Refusal.empty())
 		{
 			Say(Refusal, true);
 		}
 		else if (!DeleteArmed_)
 		{
 			DeleteArmed_ = true;
-			Say("Press D again to take it down.");
+			Say(T("Press D again to take it down."));
 		}
 		else
 		{
@@ -2463,7 +2496,7 @@ void Session::KeyOneOffer(char32_t K)
 				Log("deleted an offer by " + NameOf(Offer_.By.Id, Offer_.By.Name) + ": " + TitleOf(Offer_));
 			}
 			Open(View::Trade);
-			Say(bDeleted ? "Taken down." : "Unable to take it down.", !bDeleted);
+			Say(bDeleted ? T("Taken down.") : T("Unable to take it down."), !bDeleted);
 		}
 		return;
 	default: return;
@@ -2476,10 +2509,10 @@ void Session::DrawTrade()
 	const int W = Screen_.Columns();
 	const bool bWide = W >= 60;
 	const int Count = static_cast<int>(Offers_.size());
-	Screen_.Put(1, 1, std::string("Trade board: ") + Shown[static_cast<int>(Show_)] + (OfferFilter_.empty() ? "" : " with \"" + OfferFilter_ + "\""), kLabel);
+	Screen_.Put(1, 1, T("Trade board: ") + T(Shown[static_cast<int>(Show_)]) + (OfferFilter_.empty() ? "" : F(" with \"{0}\"", {OfferFilter_})), kLabel);
 	if (Count == 0)
 	{
-		Screen_.Put(2, FirstRow() + 1, OfferFilter_.empty() ? "Nothing here. Press S to sell something." : "Nothing like that here.", kNormal);
+		Screen_.Put(2, FirstRow() + 1, OfferFilter_.empty() ? T("Nothing here. Press S to sell something.") : T("Nothing like that here."), kNormal);
 	}
 	const int Top = ListTop(Selected_, Count);
 	const int NameX = bWide ? W - 17 : W;
@@ -2493,23 +2526,23 @@ void Session::DrawTrade()
 		{
 			Screen_.Fill(Y, kSelected);
 		}
-		Screen_.Put(1, Y, O.Wanted ? "WANT" : "SELL", bSelected ? kSelected : Attr(O.Wanted ? color::LightMagenta : color::LightGreen));
+		Screen_.Put(1, Y, O.Wanted ? T("WANT") : T("SELL"), bSelected ? kSelected : Attr(O.Wanted ? color::LightMagenta : color::LightGreen));
 		Screen_.Put(6, Y, O.Item, bSelected ? kSelected : kBright, PriceX - 7);
-		Screen_.Put(PriceX, Y, O.Price.empty() ? "make an offer" : O.Price, bSelected ? kSelected : O.Price.empty() ? kDim : kNormal, NameX - PriceX - 1);
+		Screen_.Put(PriceX, Y, O.Price.empty() ? T("make an offer") : O.Price, bSelected ? kSelected : O.Price.empty() ? kDim : kNormal, NameX - PriceX - 1);
 		if (bWide)
 		{
 			Screen_.Put(NameX, Y, O.By.Name, bSelected ? kSelected : kLabel, 16);
 		}
 	}
-	Help_ = bWide ? "Enter:Open  S:Sell  W:Want  F:Find  V:Show others  Q:Back" : "Enter S:Sell W:Want F:Find V:Show Q";
+	Help_ = bWide ? T("Enter:Open  S:Sell  W:Want  F:Find  V:Show others  Q:Back") : T("Enter S:Sell W:Want F:Find V:Show Q");
 }
 
 void Session::DrawOneOffer()
 {
 	const bool bMine = Offer_.By.Id == User_.Id;
-	Screen_.Put(1, 1, "Trade board", kLabel);
+	Screen_.Put(1, 1, T("Trade board"), kLabel);
 	int Y = FirstRow() + 1;
-	const auto Row = [&](const char* Label, const std::string& Text, uint8_t InAttr) {
+	const auto Row = [&](const std::string& Label, const std::string& Text, uint8_t InAttr) {
 		Screen_.Put(1, Y, Label, kDim);
 		const std::u32string All = Decode(Text);
 		for (const Line& L : Wrap(All, Screen_.Columns() - 11))
@@ -2518,14 +2551,14 @@ void Session::DrawOneOffer()
 		}
 		++Y;
 	};
-	Row(Offer_.Wanted ? "Wanted" : "Selling", Offer_.Item, kBright);
-	Row(Offer_.Wanted ? "Gives" : "Asks", Offer_.Price.empty() ? "Make an offer" : Offer_.Price, kNormal);
-	Row("Player", NameAndNumber(Offer_.By.Name, Offer_.By.Id), kNormal);
-	Row("Until", Host_.FormatTime(Offer_.EndsAt), kNormal);
-	Help_ = bMine ? "D:Take it down  Q:Back" : std::string(Device_.HasMail ? "A:Answer by mail  " : "") + (IsStaff() ? "D:Delete  " : "") + "!:Report  Q:Back";
+	Row(Offer_.Wanted ? T("Wanted") : T("Selling"), Offer_.Item, kBright);
+	Row(Offer_.Wanted ? T("Gives") : T("Asks"), Offer_.Price.empty() ? T("Make an offer") : Offer_.Price, kNormal);
+	Row(T("Player"), NameAndNumber(Offer_.By.Name, Offer_.By.Id), kNormal);
+	Row(T("Until"), Host_.FormatTime(Offer_.EndsAt), kNormal);
+	Help_ = bMine ? T("D:Take it down  Q:Back") : F("{0}{1}!:Report  Q:Back", {std::string(Device_.HasMail ? T("A:Answer by mail  ") : ""), (IsStaff() ? T("D:Delete  ") : "")});
 	if (Screen_.Columns() < 60 && !bMine)
 	{
-		Help_ = std::string(Device_.HasMail ? "A:Answer " : "") + (IsStaff() ? "D:Delete " : "") + "!:Report Q:Back";
+		Help_ = F("{0}{1}!:Report Q:Back", {std::string(Device_.HasMail ? T("A:Answer ") : ""), (IsStaff() ? T("D:Delete ") : "")});
 	}
 }
 
@@ -2551,7 +2584,7 @@ void Session::Compose(bool bMail, View Back)
 {
 	if (const auto B = bMail ? std::nullopt : FreshBoard(); !bMail && (!B || !CanPost(*B)))
 	{
-		Say(!B ? "That board is no longer here." : B->ReadOnly ? "Only moderators can post here." : "Visitors can only read here.", true);
+		Say(!B ? T("That board is no longer here.") : B->ReadOnly ? T("Only moderators can post here.") : T("Visitors can only read here."), true);
 		return;
 	}
 	if (const std::string Refusal = MutedRefusal(); !Refusal.empty())
@@ -2583,7 +2616,7 @@ void Session::KeyField(char32_t K)
 	if (K == key::Escape)
 	{
 		Open(bSearch ? FindBack_ : bEvent ? View::Calendar : bPoll ? View::Messages : bTrade ? View::Trade : bOffer ? (GiveId_ != 0 ? View::GroupBoards : View::Move) : bFind ? View::Players : View_ == View::ServerBoard ? View::ServerBoards : bName ? View::Manage : WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
-		Say("Cancelled.");
+		Say(T("Cancelled."));
 	}
 	else if (K == key::Back)
 	{
@@ -2619,7 +2652,7 @@ void Session::KeyField(char32_t K)
 		}
 		if (Text.empty())
 		{
-			Say(bName ? "Type a name." : bTo ? "Type a player's name, or their number such as #12." : "Type a subject.", true);
+			Say(bName ? T("Type a name.") : bTo ? T("Type a player's name, or their number such as #12.") : T("Type a subject."), true);
 			return;
 		}
 		if (bName)
@@ -2627,7 +2660,7 @@ void Session::KeyField(char32_t K)
 			const std::string Name = Trim(Host_.Filter(Text));
 			if (Name.empty())
 			{
-				Say("Choose another name.", true);
+				Say(T("Choose another name."), true);
 				return;
 			}
 			NameEntered(Name);
@@ -2740,16 +2773,16 @@ void Session::Paste(const std::string& Utf8, bool Cut)
 		}
 		if (Text.empty())
 		{
-			Say("There is no text to paste.", true);
+			Say(T("There is no text to paste."), true);
 		}
 		else if (bPicture && Cut)
 		{
-			Say("That picture is too large to paste.", true);
+			Say(T("That picture is too large to paste."), true);
 		}
 		else if (bPicture && Text.size() > Room)
 		{
 			// Part of a picture is no use.
-			Say("That picture takes " + std::to_string(Text.size()) + " characters. There is room for " + std::to_string(Room) + ".", true);
+			Say(F("That picture takes {0} characters. There is room for {1}.", {std::to_string(Text.size()), std::to_string(Room)}), true);
 		}
 		else
 		{
@@ -2767,12 +2800,12 @@ void Session::Paste(const std::string& Utf8, bool Cut)
 			}
 			Cursor_ += Text.size();
 			ClearBlock();
-			Say(bCut ? "Only part of it fit. There is room for " + std::to_string(Max) + " characters." : bPicture ? "Pasted. F5 shows how it will look." : "Pasted.", bCut);
+			Say(bCut ? F("Only part of it fit. There is room for {0} characters.", {std::to_string(Max)}) : bPicture ? T("Pasted. F5 shows how it will look.") : T("Pasted."), bCut);
 		}
 	}
 	else
 	{
-		Say("Start a message first, then paste.", true);
+		Say(T("Start a message first, then paste."), true);
 	}
 	Draw();
 }
@@ -2805,7 +2838,7 @@ bool Session::Replace(size_t Start, size_t Count, const std::u32string& With)
 {
 	if (With.size() > Count && BodyText_.size() - Count + With.size() > MaxText())
 	{
-		Say("That is as long as a message can be.", true);
+		Say(T("That is as long as a message can be."), true);
 		return false;
 	}
 	BodyText_.replace(Start, Count, With);
@@ -2933,7 +2966,7 @@ void Session::KeyPrefixed(char32_t Prefix, char32_t K)
 	}
 	if (Block.empty())
 	{
-		Say("Mark a block first, with ^KB and ^KK.", true);
+		Say(T("Mark a block first, with ^KB and ^KK."), true);
 		return;
 	}
 	if (K == U'c')
@@ -3013,11 +3046,11 @@ void Session::KeyBody(char32_t K)
 		if (!BodyText_.empty() && !DeleteArmed_)
 		{
 			DeleteArmed_ = true;
-			Say("Press Esc again to throw this away.");
+			Say(T("Press Esc again to throw this away."));
 			return;
 		}
 		Open(WriteBack_ == View::Read ? View::Messages : WriteBack_ == View::ReadMail ? View::Mailbox : WriteBack_);
-		Say("Cancelled.");
+		Say(T("Cancelled."));
 		return;
 	case key::Send: Finish(); return;
 	case key::Help: HelpPage_ = 1; return;
@@ -3065,11 +3098,11 @@ void Session::KeyBody(char32_t K)
 	case key::Cut:
 		if (K == key::Cut && !HasBlock())
 		{
-			Say("Select something first: hold Shift and move.", true);
+			Say(T("Select something first: hold Shift and move."), true);
 			return;
 		}
 		Copied_ = Encode(HasBlock() ? BlockText() : BodyText_);
-		Say(HasBlock() ? "Copied." : "Copied all of it.");
+		Say(HasBlock() ? T("Copied.") : T("Copied all of it."));
 		if (K == key::Cut)
 		{
 			Remember(0);
@@ -3079,7 +3112,7 @@ void Session::KeyBody(char32_t K)
 	case key::Ctrl('u'):
 		if (Undo_.empty())
 		{
-			Say("There is nothing to undo.");
+			Say(T("There is nothing to undo."));
 			return;
 		}
 		BodyText_ = std::move(Undo_.back().Text);
@@ -3164,7 +3197,7 @@ void Session::Finish()
 	{
 		if (!GetLook())
 		{
-			Say("You don't have the right to do that. Ask your leader.", true);
+			Say(T("You don't have the right to do that. Ask your leader."), true);
 			return;
 		}
 		Store_.SetIdle(LookId_, Filter(Body), User_.Id);
@@ -3174,12 +3207,12 @@ void Session::Finish()
 		}
 		Selected_ = 2;
 		Open(View::Look);
-		Say(Body.empty() ? "The idle screens show their names again." : "Saved. The terminals show it now.");
+		Say(Body.empty() ? T("The idle screens show their names again.") : T("Saved. The terminals show it now."));
 		return;
 	}
 	if (Body.empty())
 	{
-		Say("There is nothing to send yet.", true);
+		Say(T("There is nothing to send yet."), true);
 		return;
 	}
 	if (WritingAnnouncement_)
@@ -3187,13 +3220,13 @@ void Session::Finish()
 		// They may have lost the right while they were writing.
 		if (Level() < level::Moderator)
 		{
-			Say("You are not a moderator.", true);
+			Say(T("You are not a moderator."), true);
 			return;
 		}
 		const std::string Told = Filter(Body);
 		if (!Store_.Announce(User_.Id, Told))
 		{
-			Say("Unable to send that.", true);
+			Say(T("Unable to send that."), true);
 			return;
 		}
 		// Whoever wrote it has seen it, but not others that came meanwhile.
@@ -3206,10 +3239,10 @@ void Session::Finish()
 		Log("told everyone: " + Plain.substr(0, Plain.find('\n')));
 		Selected_ = 0;
 		Open(View::Announcements);
-		Say("Every player will see it once.");
+		Say(T("Every player will see it once."));
 		return;
 	}
-	if (const std::string Refusal = WritingMail_ ? Host_.WriteRefusal() : PostRefusal(); !Refusal.empty())
+	if (const std::string Refusal = WritingMail_ ? T(Host_.WriteRefusal()) : PostRefusal(); !Refusal.empty())
 	{
 		// Stay here, so the text isn't lost.
 		Say(Refusal, true);
@@ -3222,7 +3255,7 @@ void Session::Finish()
 	const bool bSent = WritingMail_ ? Store_.SendMail(User_.Id, ToId, Subject, Filtered) : Store_.Post(User_.Id, BoardId, Subject, Filtered, Host_.UserGroup.Key, {}, ReplyTo_);
 	if (!bSent)
 	{
-		Say(WritingMail_ ? "That player is not accepting your mail." : "Unable to post that.", true);
+		Say(WritingMail_ ? T("That player is not accepting your mail.") : T("Unable to post that."), true);
 		return;
 	}
 	ItemIndex_ = 0;
@@ -3233,7 +3266,7 @@ void Session::Finish()
 		const auto Newest = std::max_element(Items_.begin(), Items_.end(), [](const Message& A, const Message& B) { return A.Id < B.Id; });
 		Selected_ = ItemIndex_ = static_cast<int>(Newest - Items_.begin());
 	}
-	Say(WritingMail_ ? "Sent to " + NameAndNumber(To_.Name, To_.Id) + "." : "Posted.");
+	Say(WritingMail_ ? F("Sent to {0}.", {NameAndNumber(To_.Name, To_.Id)}) : T("Posted."));
 	Host_.Written(ToId, BoardId);
 }
 
@@ -3333,29 +3366,29 @@ void Session::DrawRow(int Y, bool bSelected, const std::string& Left, const std:
 
 void Session::DrawNetwork()
 {
-	Screen_.Put(1, 1, "Boards on the network", kLabel);
+	Screen_.Put(1, 1, T("Boards on the network"), kLabel);
 	const int Count = static_cast<int>(Systems_.size());
 	const int Top = ListTop(Selected_, Count);
 	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
 	{
 		const System& S = Systems_[static_cast<size_t>(i)];
-		const std::string Access = S.Id == System_.Id ? "connected" : S.Id == kMainSystem ? "everyone" : IsMember(S) ? "yours"
-			: S.Access == Visitors::None ? "members only" : S.Access == Visitors::Read ? "visitors read" : "visitors post";
+		const std::string Access = S.Id == System_.Id ? T("connected") : S.Id == kMainSystem ? T("everyone") : IsMember(S) ? T("yours")
+			: S.Access == Visitors::None ? T("members only") : S.Access == Visitors::Read ? T("visitors read") : T("visitors post");
 		DrawRow(FirstRow() + i - Top, i == Selected_, "@" + std::to_string(S.Id) + " " + S.Name, Access, CanEnter(S) ? kBright : kDim);
 	}
-	Help_ = "Enter:Connect  !:Report  Q:Back";
+	Help_ = T("Enter:Connect  !:Report  Q:Back");
 }
 
 void Session::DrawManage()
 {
-	Screen_.Put(1, 1, "Run the " + Host_.UserGroup.Name + " board", kLabel);
+	Screen_.Put(1, 1, F("Run the {0} board", {Host_.UserGroup.Name}), kLabel);
 	if (!Own_)
 	{
-		DrawRow(FirstRow(), Selected_ == 0, "Start a board", "", kBright);
+		DrawRow(FirstRow(), Selected_ == 0, T("Start a board"), "", kBright);
 		DrawMoves(FirstRow() + 1, 1);
 		if (Selected_ == 0)
 		{
-			Help_ = "Enter:Start  Q:Back";
+			Help_ = T("Enter:Start  Q:Back");
 		}
 		return;
 	}
@@ -3364,10 +3397,10 @@ void Session::DrawManage()
 	{
 		Used += B.Messages;
 	}
-	const std::string Space = std::to_string(Used) + (Host_.MaxGroupMessages > 0 ? " of " + std::to_string(Host_.MaxGroupMessages) : "") + " messages";
+	const std::string Space = Host_.MaxGroupMessages > 0 ? F("{0} of {1} messages", {std::to_string(Used), std::to_string(Host_.MaxGroupMessages)}) : F("{0} messages", {std::to_string(Used)});
 	if (Screen_.Columns() >= 60)
 	{
-		Screen_.Put(Screen_.Columns() - 1 - static_cast<int>(Space.size()), 1, Space, kDim);
+		Screen_.Put(Screen_.Columns() - 1 - static_cast<int>(Decode(Space).size()), 1, Space, kDim);
 	}
 	const auto Offered = std::count_if(Moves_.begin(), Moves_.end(), [](const MoveItem& M) { return M.Kind == MoveItem::What::TakeOver || M.Kind == MoveItem::What::Bring; });
 	static const char* Access[] = {"may not enter", "may read", "may read and post"};
@@ -3379,61 +3412,61 @@ void Session::DrawManage()
 		const bool bSelected = i == Selected_;
 		switch (i)
 		{
-		case 0: DrawRow(Y, bSelected, "Name", Own_->Name, kNormal); break;
-		case 1: DrawRow(Y, bSelected, "Visitors", Access[static_cast<int>(Own_->Access)], kNormal); break;
-		case 2: DrawRow(Y, bSelected, "Add a board", "", kNormal); break;
-		case 3: DrawRow(Y, bSelected, "Network boards", std::to_string(NetworkBoards_.size()) + " on offer", kNormal); break;
-		case 4: DrawRow(Y, bSelected, "Members", "what each may do", kNormal); break;
-		case 5: DrawRow(Y, bSelected, "Look of its terminals", "colors and idle screen", kNormal); break;
-		case 6: DrawRow(Y, bSelected, "Move or close it", Offered > 0 ? std::to_string(Offered) + " offered to you" : "", kNormal); break;
+		case 0: DrawRow(Y, bSelected, T("Name"), Own_->Name, kNormal); break;
+		case 1: DrawRow(Y, bSelected, T("Visitors"), T(Access[static_cast<int>(Own_->Access)]), kNormal); break;
+		case 2: DrawRow(Y, bSelected, T("Add a board"), "", kNormal); break;
+		case 3: DrawRow(Y, bSelected, T("Network boards"), F("{0} on offer", {std::to_string(NetworkBoards_.size())}), kNormal); break;
+		case 4: DrawRow(Y, bSelected, T("Members"), T("what each may do"), kNormal); break;
+		case 5: DrawRow(Y, bSelected, T("Look of its terminals"), T("colors and idle screen"), kNormal); break;
+		case 6: DrawRow(Y, bSelected, T("Move or close it"), Offered > 0 ? F("{0} offered to you", {std::to_string(Offered)}) : "", kNormal); break;
 		default:
 		{
 			const Board& B = OwnBoards_[static_cast<size_t>(i - kManageRows)];
-			DrawRow(Y, bSelected, B.Name, std::string(B.MembersOnly ? "members only" : B.Shared ? "shared" : "not shared") + (B.ReadOnly ? ", you post" : ""), kBright);
+			DrawRow(Y, bSelected, B.Name, std::string(B.MembersOnly ? T("members only") : B.Shared ? T("shared") : T("not shared")) + (B.ReadOnly ? T(", you post") : ""), kBright);
 		}
 		}
 	}
-	const std::string Log = !Host_.HasGroupLog ? "" : Store_.LogReports(Own_->Id) ? "L:Stop reports  " : "L:Daily reports  ";
-	Help_ = Selected_ < kManageRows ? "Enter:Change  " + Log + "Q:Back" : std::string("S:Share R:Read-only D:Delete Q:Back");
+	const std::string Log = !Host_.HasGroupLog ? "" : Store_.LogReports(Own_->Id) ? T("L:Stop reports  ") : T("L:Daily reports  ");
+	Help_ = Selected_ < kManageRows ? F("Enter:Change  {0}Q:Back", {Log}) : std::string(T("S:Share R:Read-only D:Delete Q:Back"));
 }
 
 void Session::DrawMembers()
 {
-	Screen_.Put(1, 1, "Members of the " + Host_.UserGroup.Name, kLabel);
+	Screen_.Put(1, 1, F("Members of the {0}", {Host_.UserGroup.Name}), kLabel);
 	const int Count = static_cast<int>(Members_.size());
 	const int Top = ListTop(Selected_, Count);
 	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
 	{
 		const Member& Item = Members_[static_cast<size_t>(i)];
-		std::string Text = Item.Leader ? "leader" : "";
+		std::string Text = Item.Leader ? T("leader") : "";
 		for (const RightInfo& R : kRights)
 		{
 			if (!Item.Leader && (Item.Rights & R.Bit) != 0)
 			{
-				Text += (Text.empty() ? "" : ", ") + std::string(R.Short);
+				Text += (Text.empty() ? "" : ", ") + T(R.Short);
 			}
 		}
 		DrawRow(FirstRow() + i - Top, i == Selected_, NameAndNumber(Item.Who.Name, Item.Who.Id), Text, kBright);
 	}
 	if (Status_.empty())
 	{
-		Say("Members appear here once they have logged on.");
+		Say(T("Members appear here once they have logged on."));
 	}
-	Help_ = "Enter:Rights  Q:Back";
+	Help_ = T("Enter:Rights  Q:Back");
 }
 
 void Session::DrawLook()
 {
-	Screen_.Put(1, 1, "Terminals of " + Look_.Name, kLabel);
-	DrawRow(FirstRow(), Selected_ == 0, "Lights and sign", GetGlow(Look_.Color).Name, kNormal);
-	DrawRow(FirstRow() + 1, Selected_ == 1, "Trim", Look_.Color2 < 0 ? "Copper" : GetGlow(Look_.Color2).Name, kNormal);
-	DrawRow(FirstRow() + 2, Selected_ == 2, "Idle screen", Look_.Idle.empty() ? "their names" : "your own text", kNormal);
-	Help_ = "Enter:Change  Q:Back";
+	Screen_.Put(1, 1, F("Terminals of {0}", {Look_.Name}), kLabel);
+	DrawRow(FirstRow(), Selected_ == 0, T("Lights and sign"), T(GetGlow(Look_.Color).Name), kNormal);
+	DrawRow(FirstRow() + 1, Selected_ == 1, T("Trim"), Look_.Color2 < 0 ? T("Copper") : T(GetGlow(Look_.Color2).Name), kNormal);
+	DrawRow(FirstRow() + 2, Selected_ == 2, T("Idle screen"), Look_.Idle.empty() ? T("their names") : T("your own text"), kNormal);
+	Help_ = T("Enter:Change  Q:Back");
 }
 
 void Session::DrawMemberRights()
 {
-	Screen_.Put(1, 1, "What " + NameAndNumber(Member_.Who.Name, Member_.Who.Id) + " may do", kLabel);
+	Screen_.Put(1, 1, F("What {0} may do", {NameAndNumber(Member_.Who.Name, Member_.Who.Id)}), kLabel);
 	for (int i = 0; i < kRightCount; ++i)
 	{
 		const bool bOn = Member_.Leader || (Member_.Rights & kRights[i].Bit) != 0;
@@ -3443,26 +3476,26 @@ void Session::DrawMemberRights()
 		{
 			Screen_.Fill(Y, kSelected);
 		}
-		Screen_.Put(1, Y, std::string(bOn ? "[x] " : "[ ] ") + kRights[i].Text, bSelected ? kSelected : bOn ? kBright : kNormal);
+		Screen_.Put(1, Y, std::string(bOn ? "[x] " : "[ ] ") + T(kRights[i].Text), bSelected ? kSelected : bOn ? kBright : kNormal);
 	}
-	Help_ = "Enter:Give or take away  Q:Back";
+	Help_ = T("Enter:Give or take away  Q:Back");
 }
 
 void Session::DrawCarry()
 {
-	Screen_.Put(1, 1, "Network boards to carry on yours", kLabel);
+	Screen_.Put(1, 1, T("Network boards to carry on yours"), kLabel);
 	const int Count = static_cast<int>(NetworkBoards_.size());
 	if (Count == 0)
 	{
-		Screen_.Put(2, FirstRow() + 1, "Nobody else shares a board yet.", kNormal);
+		Screen_.Put(2, FirstRow() + 1, T("Nobody else shares a board yet."), kNormal);
 	}
 	const int Top = ListTop(Selected_, Count);
 	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
 	{
 		const Board& B = NetworkBoards_[static_cast<size_t>(i)];
-		DrawRow(FirstRow() + i - Top, i == Selected_, (B.Carried ? "[x] " : "[ ] ") + B.Name, "from " + B.SystemName, B.Carried ? kBright : kNormal);
+		DrawRow(FirstRow() + i - Top, i == Selected_, (B.Carried ? "[x] " : "[ ] ") + B.Name, F("from {0}", {B.SystemName}), B.Carried ? kBright : kNormal);
 	}
-	Help_ = "Enter:Carry or drop  Q:Back";
+	Help_ = T("Enter:Carry or drop  Q:Back");
 }
 
 void Session::DrawMain()
@@ -3471,7 +3504,7 @@ void Session::DrawMain()
 	const int Left = std::max(2, Screen_.Columns() / 2 - 16);
 	int Y = FirstRow();
 	Screen_.Put(1, 1, Banner_, Attr(color::LightGreen));
-	const std::u32string Notice = Decode(Host_.Notice);
+	const std::u32string Notice = Decode(T(Host_.Notice));
 	const std::vector<Line> NoticeLines = Notice.empty() ? std::vector<Line>() : Wrap(Notice, Screen_.Columns() - 4);
 	// The notice can be a warning, so the names make room for it.
 	const int Spare = Screen_.Rows() - 2 - FirstRow() - static_cast<int>(Items.size()) - (Notice.empty() ? 0 : 1 + static_cast<int>(NoticeLines.size()));
@@ -3491,7 +3524,7 @@ void Session::DrawMain()
 		X = Screen_.Put(X, Y, " " + Items[i].Text + " ", bSelected ? kSelected : kNormal);
 		if (Items[i].New > 0)
 		{
-			Screen_.Put(X + 1, Y, std::to_string(Items[i].New) + " new", kNew);
+			Screen_.Put(X + 1, Y, F("{0} new", {std::to_string(Items[i].New)}), kNew);
 		}
 		++Y;
 	}
@@ -3506,7 +3539,7 @@ void Session::DrawMain()
 			}
 		}
 	}
-	Help_ = "Enter:Open  Esc:Leave";
+	Help_ = T("Enter:Open  Esc:Leave");
 	MenuKey_ = Selected_ < static_cast<int>(Items.size()) ? Items[static_cast<size_t>(Selected_)].Key : 0;
 }
 
@@ -3516,7 +3549,7 @@ void Session::DrawBoards()
 	const int Count = static_cast<int>(Boards_.size());
 	if (Count == 0)
 	{
-		Screen_.Put(2, FirstRow(), "There are no boards here.", kNormal);
+		Screen_.Put(2, FirstRow(), T("There are no boards here."), kNormal);
 	}
 	const int Top = ListTop(Selected_, Count);
 	const int NameWidth = std::min(24, W - 14);
@@ -3531,14 +3564,14 @@ void Session::DrawBoards()
 		}
 		const bool bFromNetwork = B.SystemId != System_.Id;
 		Screen_.Put(1, Y, B.Name, bSelected ? kSelected : bFromNetwork ? kLabel : kBright, NameWidth);
-		const std::string New = B.Unread > 0 ? std::to_string(B.Unread) + " new" : std::to_string(B.Messages);
+		const std::string New = B.Unread > 0 ? F("{0} new", {std::to_string(B.Unread)}) : std::to_string(B.Messages);
 		Screen_.Put(NameWidth + 3, Y, New, bSelected ? kSelected : B.Unread > 0 ? kNew : kDim, 8);
 		if (W >= 60)
 		{
-			Screen_.Put(NameWidth + 13, Y, bFromNetwork ? "Network board from " + B.SystemName : B.Description, bSelected ? kSelected : kNormal);
+			Screen_.Put(NameWidth + 13, Y, bFromNetwork ? F("Network board from {0}", {B.SystemName}) : B.Description, bSelected ? kSelected : kNormal);
 		}
 	}
-	Help_ = Has(System_.Id, right::Boards) || (System_.Id == kMainSystem && Level() >= level::Sysop) ? "Enter:Open  F:Find  A:Add a board  Q:Back" : "Enter:Open  F:Find  Q:Back";
+	Help_ = Has(System_.Id, right::Boards) || (System_.Id == kMainSystem && Level() >= level::Sysop) ? T("Enter:Open  F:Find  A:Add a board  Q:Back") : T("Enter:Open  F:Find  Q:Back");
 }
 
 void Session::DrawMessages()
@@ -3546,10 +3579,10 @@ void Session::DrawMessages()
 	const bool bMail = View_ == View::Mailbox;
 	const int W = Screen_.Columns();
 	const int Count = static_cast<int>(Items_.size());
-	Screen_.Put(1, 1, bMail ? "Private mail" : Boards_[static_cast<size_t>(BoardIndex_)].Name, kLabel);
+	Screen_.Put(1, 1, bMail ? T("Private mail") : Boards_[static_cast<size_t>(BoardIndex_)].Name, kLabel);
 	if (Count == 0)
 	{
-		Screen_.Put(2, FirstRow() + 1, bMail ? "You have no mail." : CanPost(Boards_[static_cast<size_t>(BoardIndex_)]) ? "Nobody has posted here yet. Press P to start." : "Nobody has posted here yet.", kNormal);
+		Screen_.Put(2, FirstRow() + 1, bMail ? T("You have no mail.") : CanPost(Boards_[static_cast<size_t>(BoardIndex_)]) ? T("Nobody has posted here yet. Press P to start.") : T("Nobody has posted here yet."), kNormal);
 	}
 	const int Top = ListTop(Selected_, Count);
 	const int AuthorWidth = W >= 60 ? 20 : 11;
@@ -3584,11 +3617,11 @@ void Session::DrawMessages()
 			Screen_.Put(DateX, Y, Host_.FormatTime(Item.PostedAt), bSelected ? kSelected : kDim, 16);
 		}
 	}
-	const std::string Write = bMail ? "W:Write" : !CanPost(Boards_[static_cast<size_t>(BoardIndex_)]) ? "" : W >= 60 ? "P:Post a new message" : "P:Post";
-	Help_ = Write + (Write.empty() ? "" : "  ") + "Enter:Read  N:Next unread  F:Find  Q:Back";
+	const std::string Write = bMail ? T("W:Write") : !CanPost(Boards_[static_cast<size_t>(BoardIndex_)]) ? "" : W >= 60 ? T("P:Post a new message") : T("P:Post");
+	Help_ = F("{0}{1}Enter:Read  N:Next unread  F:Find  Q:Back", {Write, (Write.empty() ? "" : "  ")});
 	if (!bMail && !Write.empty())
 	{
-		Help_ = W >= 60 ? "P:Post a message  V:Start a poll  Enter:Read  N:Next unread  F:Find  Q:Back" : "P:Post V:Poll N:Next unread F:Find Q:Back";
+		Help_ = W >= 60 ? T("P:Post a message  V:Start a poll  Enter:Read  N:Next unread  F:Find  Q:Back") : T("P:Post V:Poll N:Next unread F:Find Q:Back");
 	}
 }
 
@@ -3596,7 +3629,7 @@ void Session::DrawRead()
 {
 	const bool bMail = View_ == View::ReadMail;
 	const int W = Screen_.Columns();
-	int X = Screen_.Put(1, 1, "From ", kDim);
+	int X = Screen_.Put(1, 1, T("From "), kDim);
 	X = Screen_.Put(X, 1, NameAndNumber(Current_.Author, Current_.AuthorId), kLabel, W - 20);
 	const std::string When = Host_.FormatTime(Current_.PostedAt);
 	const int WhenX = W - 1 - static_cast<int>(Decode(When).size());
@@ -3611,19 +3644,19 @@ void Session::DrawRead()
 	{
 		DrawMessage(Decode(Current_.Body));
 	}
-	const std::string Keep = bMail ? "K:Save " : CanDelete(Boards_[static_cast<size_t>(BoardIndex_)]) ? "K:Pin " : "";
-	Help_ = W >= 60 ? (bMail ? "N:Newer P:Older R:Reply " : "N:Newer P:Older R:Reply M:Mail author ") + Keep + "D:Delete B:Block !:Report Q:Back"
-					: (bMail ? "N P R:Reply " : "N P R:Reply M:Mail ") + Keep + (!bMail && !Keep.empty() ? "D:Del B ! Q" : "D:Del B !:Report Q");
+	const std::string Keep = bMail ? T("K:Save ") : CanDelete(Boards_[static_cast<size_t>(BoardIndex_)]) ? T("K:Pin ") : "";
+	Help_ = W >= 60 ? F("{0}{1}D:Delete B:Block !:Report Q:Back", {(bMail ? T("N:Newer P:Older R:Reply ") : T("N:Newer P:Older R:Reply M:Mail author ")), Keep})
+					: (bMail ? T("N P R:Reply ") : T("N P R:Reply M:Mail ")) + Keep + (!bMail && !Keep.empty() ? T("D:Del B ! Q") : T("D:Del B !:Report Q"));
 	if (Poll_ && !Poll_->Ended)
 	{
 		const std::string Last = std::to_string(Poll_->Choices.size());
-		Help_ = W >= 60 ? "1-" + Last + ":Vote  N P R:Reply M:Mail author " + Keep + "D:Delete B:Block !:Report Q:Back" : "1-" + Last + ":Vote N P R M " + (Keep.empty() ? "" : "K ") + "D B !:Report Q:Back";
+		Help_ = W >= 60 ? F("1-{0}:Vote  N P R:Reply M:Mail author {1}D:Delete B:Block !:Report Q:Back", {Last, Keep}) : F("1-{0}:Vote N P R M {1}D B !:Report Q:Back", {Last, (Keep.empty() ? "" : "K ")});
 	}
 }
 
 void Session::DrawOnline()
 {
-	Screen_.Put(1, 1, "Using the board now", kLabel);
+	Screen_.Put(1, 1, T("Using the board now"), kLabel);
 	int Y = FirstRow() + 1;
 	for (const User& U : Host_.Online())
 	{
@@ -3633,7 +3666,7 @@ void Session::DrawOnline()
 		}
 		Screen_.Put(2, Y++, NameAndNumber(U.Name, U.Id), U.Id == User_.Id ? kBright : kNormal);
 	}
-	Help_ = "Q:Back";
+	Help_ = T("Q:Back");
 }
 
 void Session::DrawField()
@@ -3649,29 +3682,29 @@ void Session::DrawField()
 	const bool bSearch = View_ == View::Find;
 	if (bSearch)
 	{
-		Screen_.Put(1, 1, FindBack_ == View::Mailbox ? "Find private mail" : "Find messages on " + System_.Name, kLabel);
-		Screen_.Put(1, 3, "Part of the subject, the text or a name:", kNormal);
+		Screen_.Put(1, 1, FindBack_ == View::Mailbox ? T("Find private mail") : F("Find messages on {0}", {System_.Name}), kLabel);
+		Screen_.Put(1, 3, T("Part of the subject, the text or a name:"), kNormal);
 	}
 	else if (bEvent)
 	{
-		Screen_.Put(1, 1, View_ == View::EventTitle ? "Add to the calendar of " + Event_.SystemName : Event_.Title, kLabel);
-		Screen_.Put(1, 3, View_ == View::EventTitle ? "What is it?" : View_ == View::EventWhen ? "When, in UTC?" : "Where, and what to bring (or nothing):", kNormal);
+		Screen_.Put(1, 1, View_ == View::EventTitle ? F("Add to the calendar of {0}", {Event_.SystemName}) : Event_.Title, kLabel);
+		Screen_.Put(1, 3, View_ == View::EventTitle ? T("What is it?") : View_ == View::EventWhen ? T("When, in UTC?") : T("Where, and what to bring (or nothing):"), kNormal);
 		if (View_ == View::EventWhen)
 		{
-			Screen_.Put(1, 6, "Such as 18:00, or 12-24 18:00.", kDim);
-			Screen_.Put(1, 7, "Or from now: 30m, 2h or 3d.", kDim);
-			Screen_.Put(1, 9, "It is now " + Host_.FormatTime(Host_.Now()) + ".", kDim);
+			Screen_.Put(1, 6, T("Such as 18:00, or 12-24 18:00."), kDim);
+			Screen_.Put(1, 7, T("Or from now: 30m, 2h or 3d."), kDim);
+			Screen_.Put(1, 9, F("It is now {0}.", {Host_.FormatTime(Host_.Now())}), kDim);
 		}
 		else if (View_ == View::EventPlace)
 		{
-			Screen_.Put(1, 6, Host_.FormatTime(Event_.StartsAt) + " UTC, in " + HowLong(Event_.StartsAt - Host_.Now()), kDim);
+			Screen_.Put(1, 6, F("{0} UTC, in {1}", {Host_.FormatTime(Event_.StartsAt), HowLong(Event_.StartsAt - Host_.Now())}), kDim);
 		}
 	}
 	else if (bPoll)
 	{
 		const bool bChoice = View_ == View::PollChoice;
-		Screen_.Put(1, 1, bChoice ? Encode(SubjectText_) : "Start a poll in " + Boards_[static_cast<size_t>(BoardIndex_)].Name, kLabel);
-		Screen_.Put(1, 3, !bChoice ? "What do you want to ask?" : NewChoices_.size() >= kMaxChoices ? "Press Enter to post it." : "Choice " + std::to_string(NewChoices_.size() + 1) + (NewChoices_.size() >= 2 ? " (or nothing, to post it):" : ":"), kNormal);
+		Screen_.Put(1, 1, bChoice ? Encode(SubjectText_) : F("Start a poll in {0}", {Boards_[static_cast<size_t>(BoardIndex_)].Name}), kLabel);
+		Screen_.Put(1, 3, !bChoice ? T("What do you want to ask?") : NewChoices_.size() >= kMaxChoices ? T("Press Enter to post it.") : F("Choice {0}{1}", {std::to_string(NewChoices_.size() + 1), (NewChoices_.size() >= 2 ? T(" (or nothing, to post it):") : ":")}), kNormal);
 		for (size_t i = 0; bChoice && i < NewChoices_.size() && 6 + static_cast<int>(i) < Screen_.Rows() - 2; ++i)
 		{
 			Screen_.Put(2, 6 + static_cast<int>(i), std::to_string(i + 1) + "  " + NewChoices_[i], kNormal);
@@ -3679,13 +3712,13 @@ void Session::DrawField()
 	}
 	else if (bTrade)
 	{
-		Screen_.Put(1, 1, View_ == View::FindOffer ? "Trade board" : View_ == View::OfferPrice ? TitleOf(Offer_) : Offer_.Wanted ? "Something you want" : "Something to sell", kLabel);
-		Screen_.Put(1, 3, View_ == View::FindOffer ? "Part of what it is called:" : View_ == View::OfferItem ? "What, and how much of it:" : Offer_.Wanted ? "What you give for it (or nothing):" : "What you ask for it (or nothing):", kNormal);
+		Screen_.Put(1, 1, View_ == View::FindOffer ? T("Trade board") : View_ == View::OfferPrice ? TitleOf(Offer_) : Offer_.Wanted ? T("Something you want") : T("Something to sell"), kLabel);
+		Screen_.Put(1, 3, View_ == View::FindOffer ? T("Part of what it is called:") : View_ == View::OfferItem ? T("What, and how much of it:") : Offer_.Wanted ? T("What you give for it (or nothing):") : T("What you ask for it (or nothing):"), kNormal);
 	}
 	else
 	{
-		Screen_.Put(1, 1, bOffer ? (GiveId_ != 0 ? "Give it to a group" : "Offer your board") : bFind ? "Players" : bServer ? "The server's boards" : bName ? "Run the " + Host_.UserGroup.Name + " board" : WritingMail_ ? "Write private mail" : "Post to " + Boards_[static_cast<size_t>(BoardIndex_)].Name, kLabel);
-		Screen_.Put(1, 3, bOffer ? (GiveId_ != 0 ? "A player in that group:" : "Its leader (name, or number like #12):") : bFind ? "Part of a name, or a number like #12:" : bServer ? "Name of the board:" : View_ == View::SystemName ? "Name of your board on the network:" : bName ? "Name of the new board:" : bTo ? "To (name, or a number such as #12):" : "Subject:", kNormal);
+		Screen_.Put(1, 1, bOffer ? (GiveId_ != 0 ? T("Give it to a group") : T("Offer your board")) : bFind ? T("Players") : bServer ? T("The server's boards") : bName ? F("Run the {0} board", {Host_.UserGroup.Name}) : WritingMail_ ? T("Write private mail") : F("Post to {0}", {Boards_[static_cast<size_t>(BoardIndex_)].Name}), kLabel);
+		Screen_.Put(1, 3, bOffer ? (GiveId_ != 0 ? T("A player in that group:") : T("Its leader (name, or number like #12):")) : bFind ? T("Part of a name, or a number like #12:") : bServer ? T("Name of the board:") : View_ == View::SystemName ? T("Name of your board on the network:") : bName ? T("Name of the new board:") : bTo ? T("To (name, or a number such as #12):") : T("Subject:"), kNormal);
 	}
 	const std::u32string& Field = bName || bTrade || bPoll || bEvent || bSearch ? NameText_ : bTo ? ToText_ : SubjectText_;
 	// Keep the end of the text in view.
@@ -3693,7 +3726,7 @@ void Session::DrawField()
 	const size_t Start = Field.size() > Width ? Field.size() - Width : 0;
 	Screen_.CursorX = Screen_.Put(1, 4, Field.substr(Start), kBright);
 	Screen_.CursorY = 4;
-	Help_ = "Enter:Next  Esc:Cancel";
+	Help_ = T("Enter:Next  Esc:Cancel");
 }
 
 void Session::DrawStyled(int X, int Y, const Styled& Text, size_t Start, size_t End, size_t SelectStart, size_t SelectEnd)
@@ -3722,7 +3755,7 @@ void Session::DrawMessage(const std::u32string& Raw)
 	}
 	if (Status_.empty() && Scroll_ + Rows < Count)
 	{
-		Say("More below.");
+		Say(T("More below."));
 	}
 }
 
@@ -3767,12 +3800,12 @@ void Session::DrawEditorKeys()
 		HelpPage_ = 0;
 		return;
 	}
-	Screen_.Put(1, 1, "Keys for writing", kLabel);
+	Screen_.Put(1, 1, T("Keys for writing"), kLabel);
 	for (int i = First; i < Count && i < First + Page; ++i)
 	{
-		Screen_.Put(1 + (i - First) / Rows * 40, 3 + (i - First) % Rows, Keys[i], kNormal);
+		Screen_.Put(1 + (i - First) / Rows * 40, 3 + (i - First) % Rows, T(Keys[i]), kNormal);
 	}
-	Help_ = First + Page < Count ? "Enter:More  Esc:Back" : "Enter:Back";
+	Help_ = First + Page < Count ? T("Enter:More  Esc:Back") : T("Enter:Back");
 }
 
 void Session::DrawBody()
@@ -3786,8 +3819,8 @@ void Session::DrawBody()
 			return;
 		}
 	}
-	const std::string Where = WritingAnnouncement_ ? "To all players" : WritingIdle_ ? "Idle screen of " + Look_.Name : WritingMail_ ? "To " + NameAndNumber(To_.Name, To_.Id) : "Post to " + Boards_[static_cast<size_t>(BoardIndex_)].Name;
-	Screen_.Put(1, 1, Preview_ ? "How it will look" : Where, kLabel);
+	const std::string Where = WritingAnnouncement_ ? T("To all players") : WritingIdle_ ? F("Idle screen of {0}", {Look_.Name}) : WritingMail_ ? F("To {0}", {NameAndNumber(To_.Name, To_.Id)}) : F("Post to {0}", {Boards_[static_cast<size_t>(BoardIndex_)].Name});
+	Screen_.Put(1, 1, Preview_ ? T("How it will look") : Where, kLabel);
 	Screen_.Put(1, 2, SubjectText_, kBright);
 	if (Preview_ && WritingIdle_)
 	{
@@ -3800,14 +3833,14 @@ void Session::DrawBody()
 					Screen_.Put((W - Idle.Columns()) / 2 + X, 3 + Y, std::u32string(1, Idle.At(X, Y).Ch), Idle.At(X, Y).Attr);
 				}
 			}
-			Help_ = "F2:Save  Esc:Keep writing";
+			Help_ = T("F2:Save  Esc:Keep writing");
 			return;
 		}
 	}
 	if (Preview_)
 	{
 		DrawMessage(BodyText_);
-		Help_ = "F2:Send  Esc:Keep writing";
+		Help_ = T("F2:Send  Esc:Keep writing");
 		return;
 	}
 	const auto Lines = Wrap(BodyText_, W - 1);
@@ -3825,8 +3858,7 @@ void Session::DrawBody()
 	Screen_.CursorY = 4 + CursorRow - Top;
 	if (W >= 60)
 	{
-		const std::string Info = std::string(Overtype_ ? "Type over" : "Insert") + "  Line " + std::to_string(CursorRow + 1) + "  Col " + std::to_string(Column + 1) + "  " +
-								 std::to_string(BodyText_.size()) + "/" + std::to_string(MaxText());
+		const std::string Info = F("{0}  Line {1}  Col {2}  {3}/{4}", {std::string(Overtype_ ? T("Type over") : T("Insert")), std::to_string(CursorRow + 1), std::to_string(Column + 1), std::to_string(BodyText_.size()), std::to_string(MaxText())});
 		Screen_.Put(W - 1 - static_cast<int>(Info.size()), 1, Info, kDim);
 	}
 	if (Prefix_ != 0)
@@ -3834,10 +3866,10 @@ void Session::DrawBody()
 		Status_ = std::string("^") + static_cast<char>('A' + Prefix_ - 1);
 		StatusIsError_ = false;
 	}
-	Help_ = W >= 60 ? "F2:Send  F1:Keys  F5:Preview  Esc:Cancel" : "F2:Send F1:Keys F5:Look Esc:Cancel";
+	Help_ = W >= 60 ? T("F2:Send  F1:Keys  F5:Preview  Esc:Cancel") : T("F2:Send F1:Keys F5:Look Esc:Cancel");
 	if (WritingIdle_)
 	{
-		Help_.replace(3, 4, "Save");
+		Help_ = W >= 60 ? T("F2:Save  F1:Keys  F5:Preview  Esc:Cancel") : T("F2:Save F1:Keys F5:Look Esc:Cancel");
 	}
 }
 
@@ -3845,17 +3877,17 @@ void Session::DrawBody()
 
 std::string Session::Until(int64_t Time) const
 {
-	return Time >= kForever ? "for good" : "until " + Host_.FormatTime(Time);
+	return Time >= kForever ? T("for good") : F("until {0}", {Host_.FormatTime(Time)});
 }
 
 std::string Session::MutedRefusal()
 {
-	if (const std::string Reason = Host_.ReadOnlyReason(); !Reason.empty())
+	if (const std::string Reason = T(Host_.ReadOnlyReason()); !Reason.empty())
 	{
 		return Reason;
 	}
 	const int64_t Time = Store_.GetStanding(User_.Id).MutedUntil;
-	return Time == 0 ? std::string() : "You are muted " + Until(Time) + ".";
+	return Time == 0 ? std::string() : F("You are muted {0}.", {Until(Time)});
 }
 
 std::string Session::StaffRefusal(int64_t UserId)
@@ -3863,13 +3895,13 @@ std::string Session::StaffRefusal(int64_t UserId)
 	const int Mine = Level();
 	if (Mine < level::Moderator)
 	{
-		return "You are not a moderator.";
+		return T("You are not a moderator.");
 	}
 	if (UserId == User_.Id)
 	{
-		return "You can't do that to yourself.";
+		return T("You can't do that to yourself.");
 	}
-	return Store_.GetStanding(UserId).AccountLevel >= Mine ? "Only for players below your own level." : std::string();
+	return Store_.GetStanding(UserId).AccountLevel >= Mine ? T("Only for players below your own level.") : std::string();
 }
 
 int Session::ViewLevel() const
@@ -3902,7 +3934,7 @@ bool Session::CheckStanding()
 	if (Mine.Level < ViewLevel())
 	{
 		Open(View::Main);
-		Say("You may no longer use that.", true);
+		Say(T("You may no longer use that."), true);
 		Draw();
 	}
 	return true;
@@ -3913,19 +3945,19 @@ void Session::ReportItem(const Report& Item)
 	if (!ReportArmed_)
 	{
 		ReportArmed_ = true;
-		Say(Item.Kind == Report::What::Mail ? "Press ! again to let moderators read it." : "Press ! again to report it.");
+		Say(Item.Kind == Report::What::Mail ? T("Press ! again to let moderators read it.") : T("Press ! again to report it."));
 		return;
 	}
 	switch (Store_.AddReport(User_.Id, Item))
 	{
 	case ReportResult::Sent:
-		Say("Thank you. The moderators will see it.");
+		Say(T("Thank you. The moderators will see it."));
 		Host_.Reported();
 		break;
-	case ReportResult::Already: Say("You have already reported this."); break;
-	case ReportResult::Settled: Say("A moderator has already looked at it."); break;
-	case ReportResult::TooMany: Say("You have reported a lot. Try later.", true); break;
-	case ReportResult::Failed: Say("Unable to report it.", true); break;
+	case ReportResult::Already: Say(T("You have already reported this.")); break;
+	case ReportResult::Settled: Say(T("A moderator has already looked at it.")); break;
+	case ReportResult::TooMany: Say(T("You have reported a lot. Try later."), true); break;
+	case ReportResult::Failed: Say(T("Unable to report it."), true); break;
 	}
 }
 
@@ -3950,7 +3982,7 @@ void Session::KeyStaff(char32_t K)
 		if (Selected_ == 5)
 		{
 			const bool bOk = Host_.Backup();
-			Say(bOk ? "Everything has been copied." : "Unable to copy it. See the server's log.", !bOk);
+			Say(bOk ? T("Everything has been copied.") : T("Unable to copy it. See the server's log."), !bOk);
 			return;
 		}
 		static constexpr View Views[] = {View::Reports, View::Players, View::Log, View::ServerBoards, View::GroupBoards};
@@ -4016,7 +4048,7 @@ void Session::KeyOneReport(char32_t K)
 	}
 	if (!CanSettle(Report_))
 	{
-		Say("Only a sysop can settle this one.", true);
+		Say(T("Only a sysop can settle this one."), true);
 		return;
 	}
 	const std::string About = Report_.AuthorId != 0 ? NameOf(Report_.AuthorId, Report_.Author) + ", " + Report_.Place : Report_.Place;
@@ -4027,7 +4059,7 @@ void Session::KeyOneReport(char32_t K)
 			Log("left as it is, after a report: " + About + ": " + Report_.Subject);
 		}
 		BackToReports();
-		Say("Left as it is.");
+		Say(T("Left as it is."));
 		return;
 	}
 	if (C == U'd' && !bLook && Report_.AuthorId != User_.Id)
@@ -4047,13 +4079,13 @@ void Session::KeyOneReport(char32_t K)
 			Log("took away the name of " + About + ": " + Report_.Subject);
 		}
 		// Still open, as the idle screen may have to go too.
-		Say(bOk ? "The name is gone. D clears its screen." : "Unable to do that.", !bOk);
+		Say(bOk ? T("The name is gone. D clears its screen.") : T("Unable to do that."), !bOk);
 		return;
 	}
 	if (!DeleteArmed_)
 	{
 		DeleteArmed_ = true;
-		Say(bLook ? "Press D again to clear the idle screen." : "Press D again to delete it for good.");
+		Say(bLook ? T("Press D again to clear the idle screen.") : T("Press D again to delete it for good."));
 		return;
 	}
 	if (bLook)
@@ -4062,13 +4094,13 @@ void Session::KeyOneReport(char32_t K)
 	}
 	else if (Report_.Kind == Report::What::Event ? !Store_.DeleteEvent(Report_.TargetId) : Report_.Kind == Report::What::Offer ? !Store_.DeleteOffer(Report_.TargetId) : !Store_.DeleteMessage(Report_.TargetId))
 	{
-		Say("Unable to delete it.", true);
+		Say(T("Unable to delete it."), true);
 		return;
 	}
 	Store_.CloseReport(Report_.Id);
 	Log(std::string(bLook ? "cleared the idle screen of " : Report_.Kind == Report::What::Event ? "deleted an event by " : Report_.Kind == Report::What::Offer ? "deleted an offer by " : "deleted a post by ") + About + ": " + Report_.Subject);
 	BackToReports();
-	Say(bLook ? "Cleared." : "Deleted.");
+	Say(bLook ? T("Cleared.") : T("Deleted."));
 }
 
 void Session::KeyPlayers(char32_t K)
@@ -4098,7 +4130,7 @@ void Session::OpenPlayer(int64_t Id, View Back)
 	const auto Found = Store_.Players("#" + std::to_string(Id));
 	if (Found.empty())
 	{
-		Say("That player has been deleted.", true);
+		Say(T("That player has been deleted."), true);
 		return;
 	}
 	Player_ = Found.front();
@@ -4117,15 +4149,15 @@ std::vector<Session::Action> Session::Actions()
 		const What Kind = bBan ? What::Ban : What::Mute;
 		if ((bBan ? State.BannedUntil : State.MutedUntil) != 0)
 		{
-			Out.push_back({Kind, bBan ? "Lift the ban" : "Lift the mute", 0});
+			Out.push_back({Kind, bBan ? T("Lift the ban") : T("Lift the mute"), 0});
 			continue;
 		}
 		for (const auto& Time : Times)
 		{
-			Out.push_back({Kind, std::string(bBan ? "Ban " : "Mute ") + Time.Text, Time.Seconds});
+			Out.push_back({Kind, T((bBan ? "Ban " : "Mute ") + std::string(Time.Text)), Time.Seconds});
 		}
 	}
-	Out.push_back({What::DeletePosts, "Delete all they posted", 0});
+	Out.push_back({What::DeletePosts, T("Delete all they posted"), 0});
 	if (Level() >= level::Sysop)
 	{
 		static constexpr const char* Names[] = {"Make an ordinary player", "Make a moderator", "Make a sysop"};
@@ -4133,7 +4165,7 @@ std::vector<Session::Action> Session::Actions()
 		{
 			if (i != State.Level)
 			{
-				Out.push_back({What::Level, Names[i], i});
+				Out.push_back({What::Level, T(Names[i]), i});
 			}
 		}
 	}
@@ -4172,24 +4204,24 @@ void Session::KeyOnePlayer(char32_t K)
 	}
 	if (Item.Kind == Action::What::Level && (Level() < level::Sysop || Item.Value < Player_.State.FixedLevel))
 	{
-		Say("That is set in the server's settings.", true);
+		Say(T("That is set in the server's settings."), true);
 		return;
 	}
 	if (!ActionArmed_)
 	{
 		ActionArmed_ = true;
-		Say("Press Enter again: " + Item.Text + ".");
+		Say(F("Press Enter again: {0}.", {Item.Text}));
 		return;
 	}
 	const int64_t Id = Player_.Who.Id;
-	std::string Done = "Done.";
+	std::string Done = T("Done.");
 	bool bOk = true;
 	switch (Item.Kind)
 	{
 	case Action::What::Mute: bOk = Store_.SetMuted(Id, Item.Value); break;
 	case Action::What::Ban: bOk = Store_.SetBanned(Id, Item.Value); break;
 	case Action::What::Level: bOk = Store_.SetLevel(Id, static_cast<int>(Item.Value)); break;
-	case Action::What::DeletePosts: Done = "Deleted " + std::to_string(Store_.DeletePostsOf(Id)) + " posts."; break;
+	case Action::What::DeletePosts: Done = F("Deleted {0} posts.", {std::to_string(Store_.DeletePostsOf(Id))}); break;
 	}
 	if (bOk)
 	{
@@ -4205,7 +4237,7 @@ void Session::KeyOnePlayer(char32_t K)
 			Selected_ = static_cast<int>(i);
 		}
 	}
-	Say(bOk ? Done : "Unable to do that.", !bOk);
+	Say(bOk ? Done : T("Unable to do that."), !bOk);
 }
 
 void Session::KeyLog(char32_t K)
@@ -4241,7 +4273,7 @@ void Session::KeyServerBoards(char32_t K)
 		}
 		if (ServerBoards_.size() >= 50)
 		{
-			Say("There are as many boards as there can be.", true);
+			Say(T("There are as many boards as there can be."), true);
 			return;
 		}
 		RenameId_ = 0;
@@ -4262,7 +4294,7 @@ void Session::KeyServerBoards(char32_t K)
 		Store_.UpdateBoard(B.Id, !B.Shared, B.ReadOnly);
 		Log((B.Shared ? "stopped sharing the board " : "shared the board ") + B.Name);
 		Open(View::ServerBoards);
-		Say(B.Shared ? "Groups can no longer carry it." : "Groups can carry it on theirs now.");
+		Say(B.Shared ? T("Groups can no longer carry it.") : T("Groups can carry it on theirs now."));
 		break;
 	case U'r':
 		Store_.UpdateBoard(B.Id, B.Shared, !B.ReadOnly);
@@ -4273,17 +4305,17 @@ void Session::KeyServerBoards(char32_t K)
 		if (!DeleteArmed_)
 		{
 			DeleteArmed_ = true;
-			Say("Press D again to delete it and its messages for good.");
+			Say(T("Press D again to delete it and its messages for good."));
 			return;
 		}
 		if (!Store_.DeleteBoard(B.Id))
 		{
-			Say("Unable to delete it.", true);
+			Say(T("Unable to delete it."), true);
 			return;
 		}
 		Log("deleted the board " + B.Name);
 		Open(View::ServerBoards);
-		Say("Deleted.");
+		Say(T("Deleted."));
 		break;
 	default: break;
 	}
@@ -4292,75 +4324,75 @@ void Session::KeyServerBoards(char32_t K)
 void Session::DrawStaff()
 {
 	const bool bSysop = Level() >= level::Sysop;
-	Screen_.Put(1, 1, bSysop ? "Sysop menu" : "Moderate", kLabel);
-	DrawRow(FirstRow(), Selected_ == 0, "Reports", std::to_string(Store_.ReportCount()) + " to settle", kNormal);
-	DrawRow(FirstRow() + 1, Selected_ == 1, "Players", bSysop ? "mute, ban, choose staff" : "mute and ban", kNormal);
-	DrawRow(FirstRow() + 2, Selected_ == 2, "What staff have done", "", kNormal);
+	Screen_.Put(1, 1, bSysop ? T("Sysop menu") : T("Moderate"), kLabel);
+	DrawRow(FirstRow(), Selected_ == 0, T("Reports"), F("{0} to settle", {std::to_string(Store_.ReportCount())}), kNormal);
+	DrawRow(FirstRow() + 1, Selected_ == 1, T("Players"), bSysop ? T("mute, ban, choose staff") : T("mute and ban"), kNormal);
+	DrawRow(FirstRow() + 2, Selected_ == 2, T("What staff have done"), "", kNormal);
 	if (bSysop)
 	{
-		DrawRow(FirstRow() + 3, Selected_ == 3, "The server's boards", "add and change", kNormal);
-		DrawRow(FirstRow() + 4, Selected_ == 4, "The groups' boards", "give, close, reopen", kNormal);
-		DrawRow(FirstRow() + 5, Selected_ == 5, "Back up now", "last: " + Host_.LastBackup(), kNormal);
+		DrawRow(FirstRow() + 3, Selected_ == 3, T("The server's boards"), T("add and change"), kNormal);
+		DrawRow(FirstRow() + 4, Selected_ == 4, T("The groups' boards"), T("give, close, reopen"), kNormal);
+		DrawRow(FirstRow() + 5, Selected_ == 5, T("Back up now"), F("last: {0}", {Host_.LastBackup()}), kNormal);
 	}
-	Help_ = "Enter:Open  Q:Back";
+	Help_ = T("Enter:Open  Q:Back");
 }
 
 void Session::DrawReports()
 {
 	static constexpr const char* Kinds[] = {"Post", "Mail", "Look", "Offer", "Event"};
-	Screen_.Put(1, 1, "Reports", kLabel);
+	Screen_.Put(1, 1, T("Reports"), kLabel);
 	const int Count = static_cast<int>(Reports_.size());
 	if (Count == 0)
 	{
-		Screen_.Put(2, FirstRow() + 1, "There is nothing to settle.", kNormal);
+		Screen_.Put(2, FirstRow() + 1, T("There is nothing to settle."), kNormal);
 	}
 	const int Top = ListTop(Selected_, Count);
 	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
 	{
 		const Report& Item = Reports_[static_cast<size_t>(i)];
-		DrawRow(FirstRow() + i - Top, i == Selected_, std::string(Kinds[static_cast<int>(Item.Kind)]) + " " + (Item.Author.empty() ? Item.Place : Item.Author),
+		DrawRow(FirstRow() + i - Top, i == Selected_, T(Kinds[static_cast<int>(Item.Kind)]) + " " + (Item.Author.empty() ? Item.Place : Item.Author),
 				(Item.Reporters > 1 ? std::to_string(Item.Reporters) + "x " : "") + Item.Subject, kBright);
 	}
-	Help_ = Count > 0 ? "Enter:Read  Q:Back" : "Q:Back";
+	Help_ = Count > 0 ? T("Enter:Read  Q:Back") : T("Q:Back");
 }
 
 void Session::DrawOneReport()
 {
 	const bool bLook = Report_.Kind == Report::What::Look;
-	const std::string Author = Report_.AuthorId != 0 ? NameAndNumber(Report_.Author, Report_.AuthorId) : "somebody";
-	Screen_.Put(1, 1, bLook ? "Board " + Report_.Place + ", by " + Author : Author + " in " + Report_.Place, kLabel);
+	const std::string Author = Report_.AuthorId != 0 ? NameAndNumber(Report_.Author, Report_.AuthorId) : T("somebody");
+	Screen_.Put(1, 1, bLook ? F("Board {0}, by {1}", {Report_.Place, Author}) : F("{0} in {1}", {Author, Report_.Place}), kLabel);
 	Screen_.Put(1, 2, Report_.Subject, kBright);
 	// Not who it was, to a moderator who is the one reported.
-	const std::string Others = Report_.Reporters > 1 ? " and " + std::to_string(Report_.Reporters - 1) + " more" : "";
-	Screen_.Put(1, 3, CanSettle(Report_) ? "Reported by " + NameAndNumber(Report_.Reporter.Name, Report_.Reporter.Id) + Others : "Reported by " + std::to_string(Report_.Reporters), kDim);
+	const std::string Others = Report_.Reporters > 1 ? F(" and {0} more", {std::to_string(Report_.Reporters - 1)}) : "";
+	Screen_.Put(1, 3, CanSettle(Report_) ? F("Reported by {0}{1}", {NameAndNumber(Report_.Reporter.Name, Report_.Reporter.Id), Others}) : F("Reported by {0}", {std::to_string(Report_.Reporters)}), kDim);
 	DrawMessage(Decode(Report_.Body));
 	const bool bWide = Screen_.Columns() >= 60;
-	const std::string Act = bLook ? (bWide ? "D:Clear screen  N:Take away name  " : "D:Clear N:Name ") : Report_.Kind != Report::What::Mail ? (bWide ? "D:Delete  " : "D:Del ") : "";
-	Help_ = Act + (bWide ? "L:Leave it  P:The player  Q:Back" : "L:Leave P:Player Q");
+	const std::string Act = bLook ? (bWide ? T("D:Clear screen  N:Take away name  ") : T("D:Clear N:Name ")) : Report_.Kind != Report::What::Mail ? (bWide ? T("D:Delete  ") : T("D:Del ")) : "";
+	Help_ = Act + (bWide ? T("L:Leave it  P:The player  Q:Back") : T("L:Leave P:Player Q"));
 }
 
-static std::string DescribeStanding(const Standing& State)
+std::string Session::DescribeStanding(const Standing& State) const
 {
-	std::string Out = State.Level >= level::Sysop ? "sysop" : State.Level == level::Moderator ? "moderator" : "";
-	const auto Add = [&Out](const char* Text) { Out += (Out.empty() ? "" : ", ") + std::string(Text); };
+	std::string Out = State.Level >= level::Sysop ? T("sysop") : State.Level == level::Moderator ? T("moderator") : "";
+	const auto Add = [&Out](const std::string& Text) { Out += (Out.empty() ? "" : ", ") + Text; };
 	if (State.BannedUntil != 0)
 	{
-		Add("banned");
+		Add(T("banned"));
 	}
 	if (State.MutedUntil != 0)
 	{
-		Add("muted");
+		Add(T("muted"));
 	}
 	return Out;
 }
 
 void Session::DrawPlayers()
 {
-	Screen_.Put(1, 1, PlayerFilter_.empty() ? "Players, the last to log on first" : "Players: " + PlayerFilter_, kLabel);
+	Screen_.Put(1, 1, PlayerFilter_.empty() ? T("Players, the last to log on first") : F("Players: {0}", {PlayerFilter_}), kLabel);
 	const int Count = static_cast<int>(Players_.size());
 	if (Count == 0)
 	{
-		Screen_.Put(2, FirstRow() + 1, "Nobody.", kNormal);
+		Screen_.Put(2, FirstRow() + 1, T("Nobody."), kNormal);
 	}
 	const int Top = ListTop(Selected_, Count);
 	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
@@ -4368,7 +4400,7 @@ void Session::DrawPlayers()
 		const PlayerInfo& Item = Players_[static_cast<size_t>(i)];
 		DrawRow(FirstRow() + i - Top, i == Selected_, NameAndNumber(Item.Who.Name, Item.Who.Id), DescribeStanding(Item.State), kBright);
 	}
-	Help_ = "Enter:Open  F:Find  Q:Back";
+	Help_ = T("Enter:Open  F:Find  Q:Back");
 }
 
 void Session::DrawOnePlayer()
@@ -4376,7 +4408,7 @@ void Session::DrawOnePlayer()
 	const Standing& State = Player_.State;
 	const std::string Text = DescribeStanding(State);
 	Screen_.Put(1, 1, NameAndNumber(Player_.Who.Name, Player_.Who.Id) + (Text.empty() ? "" : ", " + Text), kLabel);
-	Screen_.Put(1, 2, State.BannedUntil != 0 ? "Banned " + Until(State.BannedUntil) : State.MutedUntil != 0 ? "Muted " + Until(State.MutedUntil) : "Last on " + Host_.FormatTime(Player_.LastSeen), kDim);
+	Screen_.Put(1, 2, State.BannedUntil != 0 ? F("Banned {0}", {Until(State.BannedUntil)}) : State.MutedUntil != 0 ? F("Muted {0}", {Until(State.MutedUntil)}) : F("Last on {0}", {Host_.FormatTime(Player_.LastSeen)}), kDim);
 	const std::vector<Action> Items = Actions();
 	const int Count = static_cast<int>(Items.size());
 	const int Rows = ListRows() - 2;
@@ -4385,12 +4417,12 @@ void Session::DrawOnePlayer()
 	{
 		DrawRow(4 + i - Top, i == Selected_, Items[static_cast<size_t>(i)].Text, "", kNormal);
 	}
-	Help_ = "Enter:Do it  Q:Back";
+	Help_ = T("Enter:Do it  Q:Back");
 }
 
 void Session::DrawLog()
 {
-	Screen_.Put(1, 1, "What staff have done", kLabel);
+	Screen_.Put(1, 1, T("What staff have done"), kLabel);
 	const int Count = static_cast<int>(Log_.size());
 	const int Top = ListTop(Selected_, Count);
 	const bool bWide = Screen_.Columns() >= 60;
@@ -4407,12 +4439,12 @@ void Session::DrawLog()
 		X = Screen_.Put(X, Y, Item.Who + " ", bSelected ? kSelected : kLabel);
 		Screen_.Put(X, Y, Item.What, bSelected ? kSelected : kNormal);
 	}
-	Help_ = "Q:Back";
+	Help_ = T("Q:Back");
 }
 
 void Session::DrawServerBoards()
 {
-	Screen_.Put(1, 1, "The server's boards", kLabel);
+	Screen_.Put(1, 1, T("The server's boards"), kLabel);
 	const int Count = 1 + static_cast<int>(ServerBoards_.size());
 	const int Top = ListTop(Selected_, Count);
 	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
@@ -4420,13 +4452,13 @@ void Session::DrawServerBoards()
 		const int Y = FirstRow() + i - Top;
 		if (i == 0)
 		{
-			DrawRow(Y, Selected_ == 0, "Add a board", "", kNormal);
+			DrawRow(Y, Selected_ == 0, T("Add a board"), "", kNormal);
 			continue;
 		}
 		const Board& B = ServerBoards_[static_cast<size_t>(i - 1)];
-		DrawRow(Y, i == Selected_, B.Name, std::string(B.Shared ? "shared" : "not shared") + (B.ReadOnly ? ", staff post" : ""), kBright);
+		DrawRow(Y, i == Selected_, B.Name, std::string(B.Shared ? T("shared") : T("not shared")) + (B.ReadOnly ? T(", staff post") : ""), kBright);
 	}
-	Help_ = Selected_ == 0 ? "Enter:Add  Q:Back" : "N:Name S:Share R:Read-only D:Delete Q";
+	Help_ = Selected_ == 0 ? T("Enter:Add  Q:Back") : T("N:Name S:Share R:Read-only D:Delete Q");
 }
 
 // ------------------------------------------------------------------------- Moving and closing a group's system
@@ -4440,7 +4472,7 @@ std::optional<User> Session::PickPlayer(const std::string& Text)
 	}
 	if (Found.empty())
 	{
-		Say("No player by that name has used the board.", true);
+		Say(T("No player by that name has used the board."), true);
 		return std::nullopt;
 	}
 	std::string Numbers;
@@ -4448,13 +4480,13 @@ std::optional<User> Session::PickPlayer(const std::string& Text)
 	{
 		Numbers += " #" + std::to_string(Found[i].Id);
 	}
-	Say("More than one. Type a number:" + Numbers, true);
+	Say(F("More than one. Type a number:{0}", {Numbers}), true);
 	return std::nullopt;
 }
 
-std::string Session::SizeOf(const GroupBoard& B)
+std::string Session::SizeOf(const GroupBoard& B) const
 {
-	return std::to_string(B.Boards) + (B.Boards == 1 ? " board, " : " boards, ") + std::to_string(B.Messages) + (B.Messages == 1 ? " message" : " messages");
+	return std::to_string(B.Boards) + (B.Boards == 1 ? T(" board, ") : T(" boards, ")) + std::to_string(B.Messages) + (B.Messages == 1 ? T(" message") : T(" messages"));
 }
 
 std::vector<Session::MoveItem> Session::Moves(bool Counts)
@@ -4507,12 +4539,12 @@ std::string Session::FitRefusal(int64_t SystemId, const std::string& GroupKey)
 		const bool bTarget = B.ClosedAt == 0 && B.Info.GroupKey == GroupKey;
 		if (bTarget && B.Info.Id == SystemId)
 		{
-			return "It is theirs already.";
+			return T("It is theirs already.");
 		}
 		bHasOne |= bTarget;
 		Boards += bTarget || B.Info.Id == SystemId ? B.Boards : 0;
 	}
-	return bHasOne && Boards > Host_.MaxGroupBoards ? "Too many boards for one group. Delete some first." : std::string();
+	return bHasOne && Boards > Host_.MaxGroupBoards ? T("Too many boards for one group. Delete some first.") : std::string();
 }
 
 bool Session::IsCurrent(const MoveItem& Item)
@@ -4528,7 +4560,7 @@ void Session::DoMove(const MoveItem& Item)
 	if (!IsCurrent(Item))
 	{
 		Open(View_);
-		Say("That has changed. Look again.", true);
+		Say(T("That has changed. Look again."), true);
 		return;
 	}
 	const std::string Key = Host_.UserGroup.Key;
@@ -4545,7 +4577,7 @@ void Session::DoMove(const MoveItem& Item)
 	{
 		const bool bOk = Store_.OfferSystem(Id, std::string(), 0);
 		Open(View_);
-		Say(bOk ? "The offer is taken back." : "Unable to do that.", !bOk);
+		Say(bOk ? T("The offer is taken back.") : T("Unable to do that."), !bOk);
 		return;
 	}
 	if (const std::string Refusal = bTake ? FitRefusal(Id, Key) : std::string(); !Refusal.empty())
@@ -4557,15 +4589,15 @@ void Session::DoMove(const MoveItem& Item)
 	{
 		ActionArmed_ = true;
 		// Together, the rules of the one that stays are for all of it. That can't be undone, so it is said first.
-		Say(Item.Kind == What::Close ? "Press Enter again to close it to all." : Item.Kind == What::Bring ? "Press Enter again. Your leader decides."
-			: !Own ? "Press Enter again to make it yours." : Own->Access == Visitors::None ? "Press Enter again to join it to yours." : "Enter again. Your visitors can read it.");
+		Say(Item.Kind == What::Close ? T("Press Enter again to close it to all.") : Item.Kind == What::Bring ? T("Press Enter again. Your leader decides.")
+			: !Own ? T("Press Enter again to make it yours.") : Own->Access == Visitors::None ? T("Press Enter again to join it to yours.") : T("Enter again. Your visitors can read it."));
 		return;
 	}
 	const bool bOk = Item.Kind == What::Close ? Store_.CloseSystem(Id) : Item.Kind == What::Bring ? Store_.OfferSystem(Id, Key, User_.Id) : Store_.MoveSystem(Id, Key);
 	Selected_ = 0;
 	Open(View::Manage);
-	Say(!bOk ? "Unable to do that." : Item.Kind == What::Close ? "Closed. You can reopen it for " + std::to_string(kReopenDays) + " days."
-		: Item.Kind == What::Bring ? "Your leader can take it over now." : Own ? "Its boards are on yours now." : Item.Kind == What::Reopen ? "It is open again." : "It is yours now.", !bOk);
+	Say(!bOk ? T("Unable to do that.") : Item.Kind == What::Close ? F("Closed. You can reopen it for {0} days.", {std::to_string(kReopenDays)})
+		: Item.Kind == What::Bring ? T("Your leader can take it over now.") : Own ? T("Its boards are on yours now.") : Item.Kind == What::Reopen ? T("It is open again.") : T("It is yours now."), !bOk);
 }
 
 void Session::Decline(const MoveItem& Item)
@@ -4577,12 +4609,12 @@ void Session::Decline(const MoveItem& Item)
 	if (!IsCurrent(Item))
 	{
 		Open(View_);
-		Say("That has changed. Look again.", true);
+		Say(T("That has changed. Look again."), true);
 		return;
 	}
 	Store_.OfferSystem(Item.Board.Info.Id, std::string(), 0);
 	Open(View_);
-	Say("Declined.");
+	Say(T("Declined."));
 }
 
 void Session::KeyMove(char32_t K)
@@ -4614,7 +4646,7 @@ void Session::OfferToEntered(const std::string& Text)
 	const std::string Who = NameOf(Player->Id, Player->Name);
 	if (To.Key.empty() || (GiveId_ == 0 && !To.Leader))
 	{
-		Say(Who + (GiveId_ == 0 ? " doesn't lead a group." : " isn't in a group."), true);
+		Say(GiveId_ == 0 ? F("{0} doesn't lead a group.", {Who}) : F("{0} isn't in a group.", {Who}), true);
 		return;
 	}
 	if (GiveId_ == 0)
@@ -4622,13 +4654,13 @@ void Session::OfferToEntered(const std::string& Text)
 		const auto Own = Host_.UserGroup.Leader ? Store_.SystemOfGroup(Host_.UserGroup.Key) : std::nullopt;
 		if (!Own || To.Key == Host_.UserGroup.Key)
 		{
-			Say(Own ? "That is your own group." : "Only the leader can do that.", true);
+			Say(Own ? T("That is your own group.") : T("Only the leader can do that."), true);
 			return;
 		}
 		const bool bOk = Store_.OfferSystem(Own->Id, To.Key, Player->Id);
 		Selected_ = 0;
 		Open(View::Move);
-		Say(bOk ? "Offered. It is yours until they accept." : "Unable to do that.", !bOk);
+		Say(bOk ? T("Offered. It is yours until they accept.") : T("Unable to do that."), !bOk);
 		return;
 	}
 	if (const std::string Refusal = FitRefusal(GiveId_, To.Key); !Refusal.empty())
@@ -4639,7 +4671,7 @@ void Session::OfferToEntered(const std::string& Text)
 	if (!ActionArmed_)
 	{
 		ActionArmed_ = true;
-		Say("Enter again: to " + Who + "'s group.");
+		Say(F("Enter again: to {0}'s group.", {Who}));
 		return;
 	}
 	const bool bOk = Store_.MoveSystem(GiveId_, To.Key);
@@ -4648,7 +4680,7 @@ void Session::OfferToEntered(const std::string& Text)
 		Log("gave board @" + std::to_string(GiveId_) + " to the group of " + Who);
 	}
 	Open(View::GroupBoards);
-	Say(bOk ? "Given." : "Unable to do that.", !bOk);
+	Say(bOk ? T("Given.") : T("Unable to do that."), !bOk);
 }
 
 void Session::KeyGroupBoards(char32_t K)
@@ -4675,7 +4707,7 @@ void Session::KeyGroupBoards(char32_t K)
 	if (std::none_of(Now.begin(), Now.end(), [&B, Id](const GroupBoard& G) { return G.Info.Id == Id && (G.ClosedAt != 0) == (B.ClosedAt != 0) && G.Info.GroupKey == B.Info.GroupKey; }))
 	{
 		Open(View::GroupBoards);
-		Say("That has changed. Look again.", true);
+		Say(T("That has changed. Look again."), true);
 		return;
 	}
 	if (C == U'g')
@@ -4694,7 +4726,7 @@ void Session::KeyGroupBoards(char32_t K)
 	if (!ActionArmed_)
 	{
 		ActionArmed_ = true;
-		Say(bReopen ? "Press C again to reopen it." : "Press C again to close it to all.");
+		Say(bReopen ? T("Press C again to reopen it.") : T("Press C again to close it to all."));
 		return;
 	}
 	const bool bOk = bReopen ? Store_.MoveSystem(Id, B.Info.GroupKey) : Store_.CloseSystem(Id);
@@ -4703,7 +4735,7 @@ void Session::KeyGroupBoards(char32_t K)
 		Log((bReopen ? "reopened the board " : "closed the board ") + B.Info.Name + " @" + std::to_string(Id));
 	}
 	Open(View::GroupBoards);
-	Say(!bOk ? "Unable to do that." : bReopen ? "Open again." : "Closed. It is kept for " + std::to_string(kReopenDays) + " days.", !bOk);
+	Say(!bOk ? T("Unable to do that.") : bReopen ? T("Open again.") : F("Closed. It is kept for {0} days.", {std::to_string(kReopenDays)}), !bOk);
 }
 
 void Session::DrawMoves(int Y, int FirstRowIndex)
@@ -4714,39 +4746,39 @@ void Session::DrawMoves(int Y, int FirstRowIndex)
 		using What = MoveItem::What;
 		const MoveItem& Item = Moves_[i];
 		const bool bSelected = Selected_ == FirstRowIndex + static_cast<int>(i);
-		const std::string Text = Item.Kind == What::TakeBack && Item.Board.OfferedPlayer.Id != 0 ? "to " + NameAndNumber(Item.Board.OfferedPlayer.Name, Item.Board.OfferedPlayer.Id)
+		const std::string Text = Item.Kind == What::TakeBack && Item.Board.OfferedPlayer.Id != 0 ? F("to {0}", {NameAndNumber(Item.Board.OfferedPlayer.Name, Item.Board.OfferedPlayer.Id)})
 			: Item.Kind == What::Offer || Item.Kind == What::Close ? SizeOf(Item.Board) : Item.Board.Info.Name + ", " + SizeOf(Item.Board);
-		DrawRow(Y, bSelected, Names[static_cast<int>(Item.Kind)], Text, kBright);
+		DrawRow(Y, bSelected, T(Names[static_cast<int>(Item.Kind)]), Text, kBright);
 		if (bSelected)
 		{
-			Help_ = Item.Kind == What::TakeOver ? "Enter:Take it  D:Decline  Q:Back" : "Enter:Do it  Q:Back";
+			Help_ = Item.Kind == What::TakeOver ? T("Enter:Take it  D:Decline  Q:Back") : T("Enter:Do it  Q:Back");
 		}
 	}
 }
 
 void Session::DrawMove()
 {
-	Screen_.Put(1, 1, "Move or close the " + Host_.UserGroup.Name + " board", kLabel);
-	Help_ = "Q:Back";
+	Screen_.Put(1, 1, F("Move or close the {0} board", {Host_.UserGroup.Name}), kLabel);
+	Help_ = T("Q:Back");
 	DrawMoves(FirstRow(), 0);
 }
 
 void Session::DrawGroupBoards()
 {
-	Screen_.Put(1, 1, "The groups' boards", kLabel);
+	Screen_.Put(1, 1, T("The groups' boards"), kLabel);
 	const int Count = static_cast<int>(GroupBoards_.size());
 	if (Count == 0)
 	{
-		Screen_.Put(2, FirstRow() + 1, "No group has one yet.", kNormal);
+		Screen_.Put(2, FirstRow() + 1, T("No group has one yet."), kNormal);
 	}
 	const int Top = ListTop(Selected_, Count);
 	for (int i = Top; i < Count && i < Top + ListRows(); ++i)
 	{
 		const GroupBoard& B = GroupBoards_[static_cast<size_t>(i)];
-		const std::string Leader = B.Leader.Id != 0 ? NameAndNumber(B.Leader.Name, B.Leader.Id) + (Screen_.Columns() >= 60 ? ", last on " + Host_.FormatTime(B.LeaderSeen) : "") : "";
-		DrawRow(FirstRow() + i - Top, i == Selected_, "@" + std::to_string(B.Info.Id) + " " + B.Info.Name, (B.ClosedAt != 0 ? "closed  " : "") + Leader, B.ClosedAt != 0 ? kDim : kBright);
+		const std::string Leader = B.Leader.Id != 0 ? NameAndNumber(B.Leader.Name, B.Leader.Id) + (Screen_.Columns() >= 60 ? F(", last on {0}", {Host_.FormatTime(B.LeaderSeen)}) : "") : "";
+		DrawRow(FirstRow() + i - Top, i == Selected_, "@" + std::to_string(B.Info.Id) + " " + B.Info.Name, (B.ClosedAt != 0 ? T("closed  ") : "") + Leader, B.ClosedAt != 0 ? kDim : kBright);
 	}
-	Help_ = Count == 0 ? "Q:Back" : GroupBoards_[static_cast<size_t>(Selected_)].ClosedAt != 0 ? "C:Reopen  G:Give to a group  Q:Back" : "C:Close  G:Give to a group  Q:Back";
+	Help_ = Count == 0 ? T("Q:Back") : GroupBoards_[static_cast<size_t>(Selected_)].ClosedAt != 0 ? T("C:Reopen  G:Give to a group  Q:Back") : T("C:Close  G:Give to a group  Q:Back");
 }
 
 } // namespace bbs

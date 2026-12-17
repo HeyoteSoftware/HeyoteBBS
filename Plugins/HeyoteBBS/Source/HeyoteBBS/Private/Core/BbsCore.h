@@ -427,6 +427,9 @@ public:
 	// No light and no sound for new messages.
 	virtual bool IsSilent(int64_t UserId) = 0;
 	virtual void SetSilent(int64_t UserId, bool Silent) = 0;
+	// Such as "de". Empty if they never chose one.
+	virtual std::string Language(int64_t UserId) = 0;
+	virtual void SetLanguage(int64_t UserId, const std::string& Code) = 0;
 
 	virtual int UnreadMail(int64_t UserId) = 0;
 	virtual std::vector<Message> Mail(int64_t UserId) = 0;
@@ -475,6 +478,8 @@ public:
 };
 
 // What the session needs from the game. All of these must be set.
+struct Language;
+
 struct Host
 {
 	std::string SystemName;
@@ -492,6 +497,10 @@ struct Host
 	int MaxIdle = 2000;
 	// For each player. 0 is no trade board.
 	int MaxOffers = 5;
+	// Those there are besides English. They must outlive the session.
+	const std::vector<bbs::Language>* Languages = nullptr;
+	// What the player's game is in, for those who never chose.
+	std::string GameLanguage;
 	// Whether a player sees what is new before the main menu, if anything is.
 	bool NewsFirst = false;
 	// The game tells what happens to groups.
@@ -593,7 +602,7 @@ private:
 	std::vector<MoveItem> Moves(bool Counts = true);
 	// Whether it can still be done, as the list was made earlier.
 	bool IsCurrent(const MoveItem& Item);
-	static std::string SizeOf(const GroupBoard& B);
+	std::string SizeOf(const GroupBoard& B) const;
 	// The second press does it.
 	void DoMove(const MoveItem& Item);
 	void Decline(const MoveItem& Item);
@@ -675,6 +684,10 @@ private:
 	int Before(int Index) const;
 	// Shows those that the player hasn't seen, the oldest first. False if there are none.
 	bool ShowUnseen();
+	// A text in the player's language, and one with values where {0}, {1} and so on are. The English ones are in Languages/*.txt.
+	std::string T(const std::string& Text) const;
+	std::string F(const std::string& Text, const std::vector<std::string>& Values) const;
+	std::string DescribeStanding(const Standing& State) const;
 	void ShowNewsFirst();
 	void KeyAnnounce(char32_t K);
 	void KeyAnnouncements(char32_t K);
@@ -786,6 +799,8 @@ private:
 	int Selected_ = 0;
 	// The key of the highlighted line of the main menu.
 	char32_t MenuKey_ = 0;
+	// Null is English.
+	const bbs::Language* Language_ = nullptr;
 	std::string Status_;
 	bool StatusIsError_ = false;
 	std::string Help_;

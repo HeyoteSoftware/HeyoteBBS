@@ -113,6 +113,8 @@ public:
 	virtual bool DeleteOffer(int64_t OfferId) override;
 	virtual bool IsSilent(int64_t UserId) override;
 	virtual void SetSilent(int64_t UserId, bool bSilent) override;
+	virtual std::string Language(int64_t UserId) override;
+	virtual void SetLanguage(int64_t UserId, const std::string& Code) override;
 	virtual int UnreadMail(int64_t UserId) override;
 	virtual std::vector<bbs::Message> Mail(int64_t UserId) override;
 	virtual std::optional<bbs::Message> ReadMail(int64_t UserId, int64_t MailId) override;

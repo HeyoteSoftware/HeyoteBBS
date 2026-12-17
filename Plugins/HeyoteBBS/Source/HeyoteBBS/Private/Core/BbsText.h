@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <unordered_map>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -48,6 +49,26 @@ Screen DrawIdle(const std::string& Text, const std::string& Name, bool InUse, co
 std::optional<int64_t> ReadTime(const std::string& Text, int64_t Now);
 // How long that is, such as 2 d 5 h. For players who don't know what UTC is for them.
 std::string HowLong(int64_t Seconds);
+
+// The texts of the screens in another language.
+struct Language
+{
+	// Such as "de".
+	std::string Code;
+	// In that language itself.
+	std::string Name;
+	std::unordered_map<std::string, std::string> Texts;
+
+	// The English one if there is no other.
+	const std::string& Get(const std::string& English) const;
+};
+
+// Puts the values where {0}, {1} and so on are. What is in a value isn't looked at, as players write them.
+std::string FillIn(const std::string& Text, const std::vector<std::string>& Values);
+// Whether a translation has the same {0} and the same keys before a colon as the English text, so that nothing is lost.
+bool FitsEnglish(const std::string& English, const std::string& Other);
+// Reads lines like "Posted." = "Gesendet." and the one that has the language's name. Those that don't fit are left out and named in Bad.
+Language ReadLanguage(const std::string& Code, const std::string& File, std::vector<std::string>* Bad = nullptr);
 
 // Something that happened to a group, and how many times.
 enum class LogKind : uint8_t { Other = 0, Death = 1, Destroyed = 2, Tame = 3 };

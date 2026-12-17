@@ -8,6 +8,7 @@
 #include "BbsBackup.h"
 #include "BbsIdentity.h"
 #include "BbsSettings.h"
+#include "BbsLanguages.h"
 #include "BbsStore.h"
 #include "Core/BbsText.h"
 #include "HAL/FileManager.h"
@@ -1032,6 +1033,58 @@ bool FBbsAnnounceTest::RunTest(const FString&)
 	T.Open(Limits);
 	T.Store.Announce(Sam.Id, "Over");
 	TestEqual("Not when it is over", static_cast<int32>(T.Store.Announcements().size()), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBbsLanguageTest, "HeyoteBBS.Languages", Flags)
+bool FBbsLanguageTest::RunTest(const FString&)
+{
+	TestTrue("Same gaps", bbs::FitsEnglish("{0} in {1}", "In {1}: {0}"));
+	TestFalse("A lost gap", bbs::FitsEnglish("{0} in {1}", "{0}"));
+	TestFalse("Another key", bbs::FitsEnglish("Q:Back", "Z:Zurück"));
+	TestTrue("The same keys", bbs::FitsEnglish("Enter:Open  Q:Back", "Enter:Öffnen  Q:Zurück"));
+	// What is put in a gap isn't looked at again.
+	TestTrue("Only its own gaps", bbs::FillIn("{0} and {1}", {"{1}", "x"}) == "{1} and x");
+	std::vector<std::string> Bad;
+	const bbs::Language Read = bbs::ReadLanguage("xx", "# A note\n\"English\" = \"Test\"\r\n\"Posted.\" = \"A \\\"b\\\"\"\n\"To {0}\" = \"To\"\nnothing", &Bad);
+	TestTrue("Reads a file", Read.Name == "Test" && Read.Get("Posted.") == "A \"b\"" && Read.Get("To {0}") == "To {0}");
+	TestEqual("Says what doesn't fit", static_cast<int32>(Bad.size()), 2);
+
+	const std::vector<bbs::Language>& All = GetBbsLanguages();
+	TestEqual("Those in the plugin", static_cast<int32>(All.size()), 3);
+	for (const bbs::Language& L : All)
+	{
+		TestEqual(FString(UTF8_TO_TCHAR(L.Code.c_str())) + TEXT(" has them all"), static_cast<int32>(L.Texts.size()), 534);
+	}
+
+	FTestBoard T;
+	if (!TestTrue("Opens", T.Open()))
+	{
+		return false;
+	}
+	const bbs::User Alex{T.Store.Login(TEXT("a"), TEXT("Alex")), "Alex"};
+	const bbs::Device Device{"Terminal"};
+	T.Store.Post(Alex.Id, T.Store.Boards(Alex.Id, 1)[0].Id, "Private mail", "{0}");
+	bbs::Host Host = MakeHost();
+	Host.Languages = &All;
+	Host.GameLanguage = "de";
+	{
+		bbs::Session A(T.Store, Host, Alex, Device);
+		TestTrue("What their game is in", Shows(A, "Nachrichtenbretter") && Shows(A, "Deutsch"));
+		Type(A, "b\n");
+		TestTrue("Not what players wrote", Shows(A, "Private mail") && Shows(A, "Zurück"));
+		Type(A, "\n");
+		TestTrue("Nor what is in it", Shows(A, "{0}"));
+		Type(A, "qqql");
+		TestTrue("The next one", Shows(A, "Tablones de mensajes") && Shows(A, "Las pantallas ya están en español."));
+	}
+	{
+		bbs::Session A(T.Store, Host, Alex, Device);
+		TestTrue("Is kept", Shows(A, "Tablones de mensajes"));
+		Type(A, "ll");
+		TestTrue("English after the last", Shows(A, "Message boards") && Shows(A, "Language: English"));
+	}
+	TestTrue("English is kept too", Shows(bbs::Session(T.Store, Host, Alex, Device), "Message boards"));
 	return true;
 }
 
